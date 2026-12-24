@@ -1,4 +1,4 @@
-//! The playlist and the folder browser entries.
+//! The playlist.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -99,6 +99,19 @@ pub fn collect(path: &Path, out: &mut Vec<PathBuf>, depth: u32) {
     }
 }
 
+/// Add the songs that are not in the list yet, up to the limit.
+pub fn append(songs: &mut Vec<PathBuf>, more: Vec<PathBuf>) {
+    let mut seen: std::collections::HashSet<PathBuf> = songs.iter().cloned().collect();
+    for p in more {
+        if songs.len() >= MAX_SONGS {
+            break;
+        }
+        if seen.insert(p.clone()) {
+            songs.push(p);
+        }
+    }
+}
+
 /// Which song follows `current`. `forced` is a button press, which wraps around.
 pub fn next(
     len: usize,
@@ -138,6 +151,13 @@ mod tests {
     fn only_audio_files() {
         assert!(is_audio(Path::new("a.MP3")) && is_audio(Path::new("a.ogg")));
         assert!(!is_audio(Path::new("a.jpg")) && !is_audio(Path::new("mp3")));
+    }
+
+    #[test]
+    fn a_song_is_listed_once() {
+        let mut songs = vec![PathBuf::from("a")];
+        append(&mut songs, ["b", "a", "b"].map(PathBuf::from).to_vec());
+        assert_eq!(songs, ["a", "b"].map(PathBuf::from));
     }
 
     #[test]

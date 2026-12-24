@@ -1,8 +1,8 @@
 //! Thin helpers over the X11 connection.
 
-use crate::draw::{Canvas, Rect, FACE};
+use crate::draw::{Rect, FACE};
 use x11rb::connection::Connection;
-use x11rb::properties::WmSizeHints;
+use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -57,8 +57,8 @@ impl X {
         let a = Atoms::new(&conn)?.reply()?;
         let gc = conn.generate_id()?;
         conn.create_gc(gc, root, &CreateGCAux::new().graphics_exposures(0))?;
-        let win = conn.generate_id()?;
-        let x = X {
+        let win = x11rb::NONE;
+        let mut x = X {
             conn,
             root,
             a,
@@ -68,19 +68,55 @@ impl X {
             bytes,
             masks,
         };
-        x.conn.create_window(
+        x.win = x.create(w, h, title, icon, None)?;
+        Ok(x)
+    }
+
+    /// Show a fixed-size dialog over the main window.
+    pub fn dialog(&self, w: i32, h: i32, title: &str, icon: &[u32]) -> Res<Window> {
+        self.create(w, h, title, icon, Some(self.win))
+    }
+
+    fn create(
+        &self,
+        w: i32,
+        h: i32,
+        title: &str,
+        icon: &[u32],
+        parent: Option<Window>,
+    ) -> Res<Window> {
+        let win = self.conn.generate_id()?;
+        let mut hints = WmSizeHints {
+            min_size: Some((w, h)),
+            max_size: Some((w, h)),
+            ..Default::default()
+        };
+        let (mut px, mut py) = (0, 0);
+        if let Some(p) = parent {
+            let g = self.conn.get_geometry(p)?.reply()?;
+            let o = self
+                .conn
+                .translate_coordinates(p, self.root, 0, 0)?
+                .reply()?;
+            let s = self.conn.get_geometry(self.root)?.reply()?;
+            px = (o.dst_x as i32 + (g.width as i32 - w) / 2).clamp(0, (s.width as i32 - w).max(0));
+            py =
+                (o.dst_y as i32 + (g.height as i32 - h) / 2).clamp(0, (s.height as i32 - h).max(0));
+            hints.position = Some((WmSizeHintsSpecification::ProgramSpecified, px, py));
+        }
+        self.conn.create_window(
             x11rb::COPY_DEPTH_FROM_PARENT,
             win,
-            root,
-            0,
-            0,
+            self.root,
+            px as i16,
+            py as i16,
             w as u16,
             h as u16,
             0,
             WindowClass::INPUT_OUTPUT,
             x11rb::COPY_FROM_PARENT,
             &CreateWindowAux::new()
-                .background_pixel(x.pixel(FACE))
+                .background_pixel(self.pixel(FACE))
                 .event_mask(
                     EventMask::EXPOSURE
                         | EventMask::KEY_PRESS
@@ -89,7 +125,7 @@ impl X {
                         | EventMask::BUTTON1_MOTION,
                 ),
         )?;
-        let (c, a) = (&x.conn, &x.a);
+        let (c, a) = (&self.conn, &self.a);
         c.change_property8(
             PropMode::REPLACE,
             win,
@@ -97,7 +133,7 @@ impl X {
             AtomEnum::STRING,
             b"rplay\0Rplay\0",
         )?;
-        x.set_title(title)?;
+        self.name(win, title)?;
         c.change_property32(
             PropMode::REPLACE,
             win,
@@ -119,28 +155,36 @@ impl X {
             AtomEnum::CARDINAL,
             icon,
         )?;
-        let hints = WmSizeHints {
-            min_size: Some((w, h)),
-            max_size: Some((w, h)),
-            ..Default::default()
-        };
+        if let Some(p) = parent {
+            c.change_property32(
+                PropMode::REPLACE,
+                win,
+                AtomEnum::WM_TRANSIENT_FOR,
+                AtomEnum::WINDOW,
+                &[p],
+            )?;
+        }
         hints.set_normal_hints(c, win)?;
         c.map_window(win)?;
-        Ok(x)
+        Ok(win)
     }
 
     pub fn set_title(&self, title: &str) -> Res<()> {
+        self.name(self.win, title)
+    }
+
+    fn name(&self, win: Window, title: &str) -> Res<()> {
         let c = &self.conn;
         c.change_property8(
             PropMode::REPLACE,
-            self.win,
+            win,
             self.a._NET_WM_NAME,
             self.a.UTF8_STRING,
             title.as_bytes(),
         )?;
         c.change_property8(
             PropMode::REPLACE,
-            self.win,
+            win,
             AtomEnum::WM_NAME,
             AtomEnum::STRING,
             title.as_bytes(),
@@ -157,8 +201,8 @@ impl X {
         Ok(())
     }
 
-    /// Send part of a canvas to the window.
-    pub fn put(&self, c: &Canvas, r: Rect) -> Res<()> {
+    /// Send part of a picture `width` pixels wide to a window.
+    pub fn put(&self, win: Window, px: &[u32], width: i32, r: Rect) -> Res<()> {
         let stride = (r.w as usize * self.bytes).div_ceil(4) * 4;
         // Stay below the 256 KiB core request limit.
         let max_rows = (65536 / stride).max(1) as i32;
@@ -167,8 +211,8 @@ impl X {
             let rows = max_rows.min(r.y + r.h - y);
             let mut buf = Vec::with_capacity(stride * rows as usize);
             for j in y..y + rows {
-                let i = (j * c.w + r.x) as usize;
-                for &p in &c.px[i..i + r.w as usize] {
+                let i = (j * width + r.x) as usize;
+                for &p in &px[i..i + r.w as usize] {
                     let v = self.pixel(p).to_le_bytes();
                     buf.extend_from_slice(&v[..self.bytes]);
                 }
@@ -176,7 +220,7 @@ impl X {
             }
             self.conn.put_image(
                 ImageFormat::Z_PIXMAP,
-                self.win,
+                win,
                 self.gc,
                 r.w as u16,
                 rows as u16,

@@ -5,7 +5,8 @@ Pemutar musik MP3 dan Ogg Vorbis yang ringan untuk Raspberry Pi 1 (Alpine Linux,
 ![Tampilan Ruztpi Player](docs/tampilan.png)
 
 - Daftar putar, acak, ulang, geser posisi, volume.
-- Membuka berkas atau seluruh folder, lewat tombol **Buka...** atau baris perintah.
+- **Tambah...** menambah satu lagu lewat dialog Buka bersama Ruztpi; **Folder...** menambah seluruh folder dari lagu yang dipilih.
+- Daftar putar hanya berisi lagu yang Anda tambahkan.
 - Judul dan artis dari tag ID3 atau Vorbis.
 - Satu jendela saja: `rplay lagu.mp3` saat pemutar sudah terbuka menambahkan lagu ke jendela itu.
 
@@ -19,7 +20,7 @@ Pemutar musik MP3 dan Ogg Vorbis yang ringan untuk Raspberry Pi 1 (Alpine Linux,
 | Atas, bawah, Enter | pilih dan putar |
 | `+`, `-` | volume |
 | `a`, `r` | acak, ulang |
-| `o` | buka folder (Backspace naik, Esc selesai) |
+| `o`, `f` | tambah lagu, tambah folder |
 | Delete | hapus dari daftar |
 | Ctrl+Q | keluar |
 
@@ -38,4 +39,4 @@ Pengaturan disimpan di `~/.config/rplay.conf`.
 
 ## Lisensi
 
-MIT. `src/draw.rs` berasal dari `rcontrol` (oldraspi-cpanel).
+MIT. `src/draw.rs` berasal dari `rcontrol` (oldraspi-cpanel). Dialog Buka dari [oldraspi-common](https://github.com/dev-sutriadi/oldraspi-common).
