@@ -94,8 +94,6 @@ fn buttons() -> [(Button, Rect, &'static str); 10] {
 struct Chooser {
     win: Window,
     files: Box<FileDialog>,
-    /// Add every song in the folder of the chosen file.
-    folder: bool,
     /// Since when the mouse button is down, to repeat the scroll arrows.
     held: Option<Instant>,
     /// Time and place of the last click.
@@ -263,27 +261,19 @@ impl App {
     }
 
     fn choose(&mut self, folder: bool) -> Res<()> {
-        let files = FileDialog::open(&self.dir)
-            .extensions(&["mp3", "ogg", "oga"])
-            .type_label("MP3, Ogg");
-        let title = if folder {
-            tr(
-                "Pilih satu lagu: seluruh foldernya ditambahkan",
-                "Pick a song to add its folder",
-            )
+        let files = if folder {
+            FileDialog::folder(&self.dir)
         } else {
-            tr("Tambah lagu", "Add a song")
+            FileDialog::open(&self.dir)
+                .multiple()
+                .extensions(&["mp3", "ogg", "oga"])
+                .type_label("MP3, Ogg")
         };
-        let win = self.x.dialog(
-            ruztpi_dialog::WIDTH,
-            ruztpi_dialog::HEIGHT,
-            title,
-            &ruztpi::net_wm_icon(),
-        )?;
+        let (w, h) = (ruztpi_dialog::WIDTH, ruztpi_dialog::HEIGHT);
+        let win = self.x.dialog(w, h, files.title(), &ruztpi::net_wm_icon())?;
         self.chooser = Some(Chooser {
             win,
             files: Box::new(files),
-            folder,
             held: None,
             click: (0, 0, 0),
         });
@@ -297,20 +287,23 @@ impl App {
         Ok(())
     }
 
-    /// Append the chosen song, or its folder. Playing music is not interrupted.
-    fn chosen(&mut self, path: PathBuf, folder: bool) -> Res<()> {
-        let dir = path.parent().map(Path::to_path_buf);
-        if let Some(d) = &dir {
-            self.dir = d.clone();
-        }
-        let added = match dir {
-            Some(d) if folder => {
-                self.add(&[d]);
-                self.songs.iter().position(|s| *s == path)
+    /// Append the chosen songs or folder. Playing music is not interrupted.
+    fn chosen(&mut self, paths: &[PathBuf]) -> Res<()> {
+        // The dialog returns either files of one folder, or one folder.
+        if let Some(p) = paths.first() {
+            let dir = if p.is_dir() {
+                Some(p.as_path())
+            } else {
+                p.parent()
+            };
+            if let Some(d) = dir {
+                self.dir = d.to_path_buf();
             }
-            _ => self.add(&[path]),
+        }
+        let Some(i) = self.add(paths) else {
+            self.status = tr("tidak ada lagu di folder itu", "no songs in that folder").into();
+            return Ok(());
         };
-        let Some(i) = added else { return Ok(()) };
         self.sel = i;
         self.reveal();
         if self.track.is_none() {
@@ -346,7 +339,14 @@ impl App {
                         e.time.wrapping_sub(time) < 500 && (x - px).abs() < 5 && (y - py).abs() < 5;
                     c.click = if double { (0, 0, 0) } else { (e.time, x, y) };
                     c.held = Some(Instant::now());
-                    outcome = c.files.press(x, y, double);
+                    let has = |m: ModMask| u16::from(e.state) & u16::from(m) != 0;
+                    outcome = c.files.press_with(
+                        x,
+                        y,
+                        double,
+                        has(ModMask::CONTROL),
+                        has(ModMask::SHIFT),
+                    );
                 }
                 4 | 5 => c.files.wheel(e.detail == 5),
                 _ => {}
@@ -358,13 +358,13 @@ impl App {
             Event::MotionNotify(e) => c.files.motion(e.event_x.into(), e.event_y.into()),
             _ => {}
         }
-        let folder = c.folder;
         match outcome {
             Outcome::Stay => {}
             Outcome::Cancel => self.close_chooser()?,
-            Outcome::Accept(path) => {
+            Outcome::Accept(_) => {
+                let paths = c.files.chosen().to_vec();
                 self.close_chooser()?;
-                self.chosen(path, folder)?;
+                self.chosen(&paths)?;
             }
         }
         Ok(())

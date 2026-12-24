@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "rplay"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "libc",
@@ -100,8 +100,8 @@ dependencies = [
 
 [[package]]
 name = "ruztpi-dialog"
-version = "0.2.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.2.0#320baccfac014a2ab85202007bbb39a7ac07ceff"
+version = "0.3.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.3.0#eaf852e9e66826a23b66c5cd74912f47d112e0a0"
 dependencies = [
  "ruztpi-icons",
  "ruztpi-ui",
@@ -109,13 +109,13 @@ dependencies = [
 
 [[package]]
 name = "ruztpi-icons"
-version = "0.2.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.2.0#320baccfac014a2ab85202007bbb39a7ac07ceff"
+version = "0.3.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.3.0#eaf852e9e66826a23b66c5cd74912f47d112e0a0"
 
 [[package]]
 name = "ruztpi-ui"
-version = "0.2.0"
-source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.2.0#320baccfac014a2ab85202007bbb39a7ac07ceff"
+version = "0.3.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.3.0#eaf852e9e66826a23b66c5cd74912f47d112e0a0"
 dependencies = [
  "ab_glyph",
  "memmap2",
