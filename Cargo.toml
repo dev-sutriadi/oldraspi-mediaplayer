@@ -1,0 +1,20 @@
+[package]
+name = "rplay"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Ruztpi Player: a lightweight MP3 and Ogg Vorbis player for Raspberry Pi 1 (X11)"
+license = "MIT"
+
+[dependencies]
+ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
+libc = "0.2"
+memmap2 = "0.9"
+x11rb = { version = "0.13", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

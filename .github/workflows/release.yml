@@ -1,0 +1,73 @@
+name: Build and Release
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libraries
+        run: sudo apt-get update && sudo apt-get install -y libmpg123-dev libvorbis-dev
+      - name: Run tests
+        run: cargo test --locked
+
+  build-armv6:
+    name: Build ARMv6 Alpine binary
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+
+      - name: Build on Alpine armhf
+        run: |
+          docker run --rm --platform linux/arm/v6 -v "$PWD:/src" -w /src alpine:3.25 sh -ec '
+            apk add --no-cache cargo mpg123-dev libvorbis-dev binutils
+            cargo build --locked --release
+            readelf -A target/release/rplay | grep -F "Tag_CPU_arch: v6"
+          '
+
+      - name: Package binary and SHA-256
+        run: |
+          mkdir -p dist/rplay-armv6-musl
+          cp -r target/release/rplay packaging/rplay.desktop assets/ruztpi-player-*.png LICENSE dist/rplay-armv6-musl/
+          tar -C dist -czf dist/rplay-armv6-musl.tar.gz rplay-armv6-musl
+          (cd dist && sha256sum rplay-armv6-musl.tar.gz > rplay-armv6-musl.tar.gz.sha256)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rplay-armv6-musl
+          path: dist/rplay-armv6-musl.tar.gz*
+          if-no-files-found: error
+
+      # Cargo.toml decides the version; a version that already has a tag publishes nothing.
+      - name: Release a new version
+        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          status=0
+          git ls-remote --exit-code origin "refs/tags/$tag" || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "$tag is already published; nothing to release."
+            exit 0
+          fi
+          [ "$status" -eq 2 ]
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Ruztpi Player $tag" --generate-notes dist/rplay-armv6-musl.tar.gz*
