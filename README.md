@@ -35,7 +35,7 @@ cargo build --release
 apk add alsa-utils mpg123-libs libvorbis font-dejavu
 ```
 
-Pengaturan disimpan di `~/.config/rplay.conf`.
+Pengaturan disimpan di `~/.config/rplay.conf`. Saat pertama dipakai, dialog membuka `~/Media`, atau `~/Musik` dan `~/Music` bila itu yang ada.
 
 ## Lisensi
 

@@ -1,6 +1,6 @@
 [package]
 name = "rplay"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 rust-version = "1.88"
 description = "Ruztpi Player: a lightweight MP3 and Ogg Vorbis player for Raspberry Pi 1 (X11)"
