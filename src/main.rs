@@ -168,7 +168,7 @@ impl App {
             .elapsed()
             .map_or(1, |d| d.as_nanos() as u64);
         let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-        let music = ["Music", "Musik"]
+        let music = ["Musik", "Music"]
             .iter()
             .map(|d| home.join(d))
             .find(|d| d.is_dir());
