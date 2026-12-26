@@ -1,5 +1,6 @@
 //! Software canvas, NT-style bevels and text. Taken from rcontrol (oldraspi-cpanel).
 
+use ruztpi_bidi::{is_mark, is_needed, visual};
 use ab_glyph::{Font, FontRef, Glyph, PxScale, ScaleFont};
 use std::collections::HashMap;
 
@@ -190,7 +191,7 @@ impl Fonts {
     }
 
     pub fn width(&mut self, s: &str, bold: bool) -> i32 {
-        s.chars().map(|c| self.glyph(c, bold).adv).sum()
+        visual(s).chars().filter(|&c| !is_mark(c)).map(|c| self.glyph(c, bold).adv).sum()
     }
 
     /// Shorten `s` with an ellipsis so that it fits in `max` pixels.
@@ -200,6 +201,12 @@ impl Fonts {
         }
         // In a very narrow space a few letters say more than an ellipsis.
         let dots = if max < 48 { "" } else { "..." };
+        if is_needed(s) {
+            // Joined letters are not as wide as the stored ones, so measure whole beginnings.
+            let mut ends = s.char_indices().map(|c| c.0).rev();
+            let end = ends.find(|&i| self.width(&format!("{}{dots}", &s[..i]), bold) <= max).unwrap_or(0);
+            return format!("{}{dots}", &s[..end]);
+        }
         let mut left = max - self.width(dots, bold);
         let mut out = String::new();
         for c in s.chars() {
@@ -217,13 +224,20 @@ impl Fonts {
     pub fn text(&mut self, c: &mut Canvas, x: i32, y: i32, s: &str, bold: bool, color: u32) {
         let base = y + self.ascent;
         let mut pen = x;
-        for ch in s.chars() {
+        // The width of the letter a mark goes over.
+        let mut under = 0;
+        for ch in visual(s).chars() {
             let g = self.glyph(ch, bold);
+            // Marks are centred on their letter and take no room of their own.
+            let (left, adv) = if is_mark(ch) { ((-under - g.w) / 2 - g.left, 0) } else { (0, g.adv) };
+            if adv > 0 {
+                under = adv;
+            }
             for (i, &a) in g.data.iter().enumerate() {
                 let i = i as i32;
-                c.blend(pen + g.left + i % g.w, base + g.top + i / g.w, color, a);
+                c.blend(pen + left + g.left + i % g.w, base + g.top + i / g.w, color, a);
             }
-            pen += g.adv;
+            pen += adv;
         }
     }
 }
