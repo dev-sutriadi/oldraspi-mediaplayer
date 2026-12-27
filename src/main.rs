@@ -3,6 +3,7 @@
 mod audio;
 mod dec;
 mod draw;
+mod enable;
 mod gst;
 mod ipc;
 mod list;
@@ -15,6 +16,7 @@ mod ytbox;
 
 use audio::Track;
 use draw::{Canvas, Fonts, Rect, DARK, FACE, HILITE, LIGHT, SHADOW};
+use enable::{Enable, Then};
 use ruztpi_dialog::{FileDialog, Outcome};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -141,6 +143,7 @@ struct App {
     track: Option<Track>,
     movie: Option<Movie>,
     youtube: Option<YtBox>,
+    enable: Option<Enable>,
     /// The last YouTube search, for the next time the window opens.
     found: Found,
     tags: tags::Tags,
@@ -209,6 +212,7 @@ impl App {
             track: None,
             movie: None,
             youtube: None,
+            enable: None,
             found: Found::default(),
             tags: Default::default(),
             status: String::new(),
@@ -442,6 +446,10 @@ impl App {
         self.status.clear();
         let title = format!("{} - Ruztpi Player", self.tags.title);
         self.x.set_title(&title)?;
+        if !gst::ready() {
+            self.status = tr("Video belum diaktifkan", "Video is not turned on").into();
+            return self.ask_enable(Then::Play(self.current));
+        }
         let win = self
             .x
             .dialog(VIDEO_W, VIDEO_H, &title, &ruztpi::net_wm_icon())?;
@@ -794,6 +802,9 @@ impl App {
             if let Some(y) = &mut self.youtube {
                 y.shown.clear();
             }
+            if let Some(e) = &mut self.enable {
+                e.shown.clear();
+            }
             if let Some(m) = &self.movie {
                 m.player.expose();
             }
@@ -801,6 +812,9 @@ impl App {
         }
         if self.chooser.as_ref().is_some_and(|c| c.win == window) {
             return self.chooser_event(ev);
+        }
+        if self.enable.as_ref().is_some_and(|e| e.win == window) {
+            return self.enable_event(ev);
         }
         if self.youtube.as_ref().is_some_and(|y| y.win == window) {
             return self.youtube_event(ev);
@@ -813,7 +827,10 @@ impl App {
                 self.quit = true
             }
             // The open dialog takes the input.
-            _ if self.chooser.is_some() || self.youtube.is_some() || window != self.x.win => {}
+            _ if self.chooser.is_some()
+                || self.youtube.is_some()
+                || self.enable.is_some()
+                || window != self.x.win => {}
             Event::KeyPress(e) => self.key(e)?,
             Event::ButtonPress(e) => self.button_press(e)?,
             Event::ButtonRelease(e) => self.button_release(e)?,
@@ -844,8 +861,92 @@ impl App {
         Ok(())
     }
 
+    fn ask_enable(&mut self, then: Then) -> Res<()> {
+        if let Some(e) = &mut self.enable {
+            if !e.installing() {
+                e.then = then;
+            }
+        } else if self.chooser.is_none() && self.youtube.is_none() {
+            let win = self.x.dialog(
+                enable::W,
+                enable::H,
+                Enable::title(),
+                &ruztpi::net_wm_icon(),
+            )?;
+            self.enable = Some(Enable::new(win, then));
+        }
+        Ok(())
+    }
+
+    fn close_enable(&mut self) -> Res<()> {
+        if let Some(e) = self.enable.take() {
+            self.x.conn.destroy_window(e.win)?;
+        }
+        Ok(())
+    }
+
+    fn enabled(&mut self, outcome: enable::Outcome) -> Res<()> {
+        match outcome {
+            enable::Outcome::Stay => {}
+            // apk cannot be stopped halfway, so its window stays.
+            enable::Outcome::Close => self.close_enable()?,
+            enable::Outcome::Resize => {
+                if let Some(mut e) = self.enable.take() {
+                    self.x.conn.destroy_window(e.win)?;
+                    let (w, h) = e.size();
+                    e.win = self
+                        .x
+                        .dialog(w, h, Enable::title(), &ruztpi::net_wm_icon())?;
+                    e.shown.clear();
+                    self.enable = Some(e);
+                }
+            }
+            enable::Outcome::Enabled => {
+                let then = self.enable.as_ref().map(|e| e.then);
+                self.close_enable()?;
+                gst::refresh();
+                self.status.clear();
+                match then {
+                    Some(Then::YouTube) => self.open_youtube()?,
+                    Some(Then::Play(i)) => self.play(i)?,
+                    None => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn enable_event(&mut self, ev: Event) -> Res<()> {
+        let Some(mut e) = self.enable.take() else {
+            return Ok(());
+        };
+        let outcome = match ev {
+            Event::ClientMessage(m) if m.data.as_data32()[0] == self.x.a.WM_DELETE_WINDOW => {
+                if e.installing() {
+                    enable::Outcome::Stay
+                } else {
+                    enable::Outcome::Close
+                }
+            }
+            Event::KeyPress(k) => {
+                let ctrl = u16::from(k.state) & u16::from(ModMask::CONTROL) != 0;
+                e.key(self.symbol(&k), ctrl)
+            }
+            Event::ButtonPress(b) if b.detail == 1 => e.press(b.event_x.into(), b.event_y.into()),
+            Event::ButtonRelease(b) if b.detail == 1 => {
+                e.release(b.event_x.into(), b.event_y.into())
+            }
+            _ => enable::Outcome::Stay,
+        };
+        self.enable = Some(e);
+        self.enabled(outcome)
+    }
+
     fn open_youtube(&mut self) -> Res<()> {
-        if self.youtube.is_none() && self.chooser.is_none() {
+        if self.youtube.is_none() && self.chooser.is_none() && self.enable.is_none() {
+            if !(youtube::installed() && gst::ready()) {
+                return self.ask_enable(Then::YouTube);
+            }
             let win = self.x.dialog(
                 ytbox::W,
                 ytbox::H,
@@ -938,6 +1039,9 @@ impl App {
     /// Follow the playback thread.
     fn tick(&mut self) -> Res<()> {
         self.tick_youtube()?;
+        if let Some(outcome) = self.enable.as_mut().map(Enable::poll) {
+            self.enabled(outcome)?;
+        }
         if let Some(m) = &self.movie {
             match m.player.state() {
                 gst::State::Running => {
@@ -1136,6 +1240,9 @@ impl App {
         if let Some(y) = &mut self.youtube {
             y.draw(&self.x, f)?;
         }
+        if let Some(e) = &mut self.enable {
+            e.draw(&self.x, f)?;
+        }
         // Send only the rows that changed.
         let rows = |y: i32| (y * W) as usize..((y + 1) * W) as usize;
         let changed = |y: &i32| self.shown.get(rows(*y)) != Some(&c.px[rows(*y)]);
@@ -1183,7 +1290,8 @@ impl App {
                 continue;
             }
             // A download and a video are followed by looking, like the music.
-            let playing = !self.idle() && !self.paused() || self.youtube.is_some();
+            let playing =
+                !self.idle() && !self.paused() || self.youtube.is_some() || self.enable.is_some();
             let poll = |fd| libc::pollfd {
                 fd,
                 events: libc::POLLIN,
