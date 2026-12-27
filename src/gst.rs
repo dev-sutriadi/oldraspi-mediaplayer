@@ -65,6 +65,7 @@ macro_rules! library {
 library! {
     gst_init_check: fn(Ptr, Ptr, *mut Ptr) -> c_int;
     gst_element_factory_find: fn(*const c_char) -> Ptr;
+    gst_update_registry: fn() -> c_int;
     gst_parse_launch: fn(*const c_char, *mut *mut GError) -> Ptr;
     gst_bin_get_by_name: fn(Ptr, *const c_char) -> Ptr;
     gst_element_set_state: fn(Ptr, c_int) -> c_int;
@@ -84,29 +85,56 @@ library! {
     g_free: fn(Ptr);
 }
 
+/// GStreamer, once it could be loaded; a failure is tried again, after an installation.
 fn api() -> Result<&'static Api, String> {
-    static API: OnceLock<Option<Api>> = OnceLock::new();
-    API.get_or_init(|| {
-        let handles: Option<Vec<Ptr>> = [
-            c"libgstreamer-1.0.so.0",
-            c"libgstvideo-1.0.so.0",
-            c"libgobject-2.0.so.0",
-            c"libglib-2.0.so.0",
-        ]
-        .iter()
-        .map(|name| {
-            // SAFETY: a NUL-terminated library name.
-            let h = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
-            (!h.is_null()).then_some(h)
-        })
-        .collect();
-        let api = load(&handles?)?;
-        // SAFETY: GStreamer allows no command line.
-        let ok = unsafe { (api.gst_init_check)(null_mut(), null_mut(), null_mut()) };
-        (ok != 0).then_some(api)
+    static API: OnceLock<Api> = OnceLock::new();
+    if let Some(api) = API.get() {
+        return Ok(api);
+    }
+    let missing = || tr("GStreamer belum terpasang", "GStreamer is not installed").to_string();
+    let handles: Option<Vec<Ptr>> = [
+        c"libgstreamer-1.0.so.0",
+        c"libgstvideo-1.0.so.0",
+        c"libgobject-2.0.so.0",
+        c"libglib-2.0.so.0",
+    ]
+    .iter()
+    .map(|name| {
+        // SAFETY: a NUL-terminated library name.
+        let h = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+        (!h.is_null()).then_some(h)
     })
-    .as_ref()
-    .ok_or_else(|| tr("GStreamer belum terpasang", "GStreamer is not installed").to_string())
+    .collect();
+    let api = handles.and_then(|h| load(&h)).ok_or_else(missing)?;
+    // SAFETY: GStreamer allows no command line.
+    let ok = unsafe { (api.gst_init_check)(null_mut(), null_mut(), null_mut()) };
+    if ok == 0 {
+        return Err(missing());
+    }
+    Ok(API.get_or_init(|| api))
+}
+
+/// Whether everything a video needs is installed.
+pub fn ready() -> bool {
+    let Ok(api) = api() else { return false };
+    [
+        c"qtdemux",
+        c"h264parse",
+        c"ximagesink",
+        c"alsasink",
+        c"avdec_aac",
+    ]
+    .iter()
+    .all(|e| exists(api, e))
+        && (exists(api, c"v4l2h264dec") || exists(api, c"avdec_h264"))
+}
+
+/// Look for plugins installed while the player was running.
+pub fn refresh() {
+    if let Ok(api) = api() {
+        // SAFETY: GStreamer is initialised.
+        unsafe { (api.gst_update_registry)() };
+    }
 }
 
 fn exists(api: &Api, element: &CStr) -> bool {

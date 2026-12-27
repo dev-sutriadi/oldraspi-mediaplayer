@@ -71,6 +71,14 @@ pub fn address(text: &str) -> Option<String> {
         .then(|| format!("https://{rest}"))
 }
 
+/// Whether the programs for YouTube are installed.
+pub fn installed() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    ["yt-dlp", "ffmpeg"]
+        .iter()
+        .all(|p| std::env::split_paths(&path).any(|d| d.join(p).is_file()))
+}
+
 /// A short Indonesian or English line for what `yt-dlp` is doing.
 fn progress(line: &str) -> Option<String> {
     if let Some(rest) = line.strip_prefix("[download]") {

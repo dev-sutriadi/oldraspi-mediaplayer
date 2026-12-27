@@ -32,10 +32,11 @@ Pemutar musik MP3 dan Ogg Vorbis serta video MP4 yang ringan untuk Raspberry Pi 
 `libmpg123` dan `libvorbisfile` untuk membaca berkas, `aplay` (paket `alsa-utils`) untuk suara,
 dan font DejaVu.
 
-Video dan YouTube bersifat tambahan: musik tetap jalan tanpa paket-paket ini.
+Video dan YouTube bersifat tambahan dan tidak ikut terpasang bersama pemutar. Saat pertama membuka video atau menekan **YouTube**, pemutar menawarkan **Aktifkan**: ia memasang paket `rplay-video` (sekitar 170 MB) setelah Anda memasukkan kata sandi. Cara lain:
 
 ```sh
-apk add gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav yt-dlp ffmpeg
+sudo apk add rplay-video     # aktifkan
+sudo apk del rplay-video     # matikan lagi
 ```
 
 YouTube diambil dengan klien `visionos` milik `yt-dlp`, tanpa menjalankan JavaScript YouTube. YouTube bisa menutup cara ini sewaktu-waktu; perbarui `yt-dlp` bila unduhan gagal.

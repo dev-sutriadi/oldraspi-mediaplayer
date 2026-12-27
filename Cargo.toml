@@ -1,6 +1,6 @@
 [package]
 name = "rplay"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 rust-version = "1.88"
 description = "Ruztpi Player: a lightweight MP3, Ogg Vorbis and MP4 video player for Raspberry Pi 1 (X11)"
@@ -12,7 +12,7 @@ ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
 libc = "0.2"
 memmap2 = "0.9"
 ruztpi-field = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "6cf33f99b893ec3abb70a786ff38b5acca5bdde8" }
-ruztpi-dialog = { git = "https://github.com/dev-sutriadi/oldraspi-common", tag = "v0.3.0" }
+ruztpi-dialog = { git = "https://github.com/dev-sutriadi/oldraspi-common", rev = "6cf33f99b893ec3abb70a786ff38b5acca5bdde8" }
 x11rb = { version = "0.13", default-features = false }
 
 [profile.release]
