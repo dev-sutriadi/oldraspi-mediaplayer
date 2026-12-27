@@ -1,4 +1,4 @@
-//! Download one YouTube video with `yt-dlp`, in the background.
+//! Search YouTube and download one video with `yt-dlp`, in the background.
 //!
 //! The `visionos` client gives 360p H.264 addresses without running YouTube's JavaScript,
 //! which takes over ten minutes on a Pi 1. YouTube may stop allowing this at any time.
@@ -12,6 +12,48 @@ use std::sync::mpsc::{channel, Receiver};
 
 /// Marks the line with the name of the finished file.
 const DONE: &str = "RPLAY-FILE:";
+/// Marks a line with one search result.
+const HIT: &str = "RPLAY-HIT:";
+/// How many videos a search lists.
+pub const RESULTS: usize = 8;
+
+/// One video found by a search.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    pub id: String,
+    /// "4:42", or empty for a live stream.
+    pub length: String,
+    pub channel: String,
+    pub title: String,
+}
+
+impl Hit {
+    pub fn url(&self) -> String {
+        format!("https://www.youtube.com/watch?v={}", self.id)
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let mut parts = line.splitn(4, '\t');
+        let id = parts.next()?;
+        let seconds = parts.next()?.parse::<f64>().ok().map(|s| s as u64);
+        let channel = parts.next()?;
+        let title = parts.next()?;
+        // Channels and playlists show up too; a video id has 11 characters.
+        (id.len() == 11).then(|| Hit {
+            id: id.into(),
+            length: seconds.map_or_else(String::new, clock),
+            channel: if channel == "NA" { "" } else { channel }.into(),
+            title: title.into(),
+        })
+    }
+}
+
+fn clock(s: u64) -> String {
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
+    }
+}
 
 /// The address to download, if `text` is a YouTube video.
 pub fn address(text: &str) -> Option<String> {
@@ -48,19 +90,36 @@ fn progress(line: &str) -> Option<String> {
 pub enum Update {
     Status(String),
     Done(PathBuf),
+    Found(Vec<Hit>),
     Failed(String),
 }
 
-pub struct Download {
+/// A running `yt-dlp`: a search or a download.
+pub struct Job {
+    search: bool,
+    hits: Vec<Hit>,
     child: Child,
     lines: Receiver<String>,
     file: Option<PathBuf>,
     error: String,
 }
 
-impl Download {
-    pub fn start(url: &str, folder: &Path) -> Result<Self, String> {
-        let mut child = Command::new("yt-dlp")
+impl Job {
+    pub fn search(query: &str) -> Result<Self, String> {
+        let mut command = Command::new("yt-dlp");
+        command
+            .args(["--flat-playlist", "--no-warnings", "--print"])
+            .arg(format!(
+                "{HIT}%(id)s\t%(duration)s\t%(channel,uploader)s\t%(title)s"
+            ))
+            .arg("--")
+            .arg(format!("ytsearch{RESULTS}:{query}"));
+        Self::run(command, true)
+    }
+
+    pub fn download(url: &str, folder: &Path) -> Result<Self, String> {
+        let mut command = Command::new("yt-dlp");
+        command
             .args(["--extractor-args", "youtube:player_client=visionos"])
             .args([
                 "-f",
@@ -74,7 +133,12 @@ impl Download {
             .arg("-P")
             .arg(folder)
             .args(["-o", "%(title).80B [%(id)s].%(ext)s", "--"])
-            .arg(url)
+            .arg(url);
+        Self::run(command, false)
+    }
+
+    fn run(mut command: Command, search: bool) -> Result<Self, String> {
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -102,7 +166,9 @@ impl Download {
                 }
             });
         }
-        Ok(Download {
+        Ok(Job {
+            search,
+            hits: Vec::new(),
             child,
             lines,
             file: None,
@@ -111,7 +177,9 @@ impl Download {
     }
 
     fn read(&mut self, line: &str) -> Option<Update> {
-        if let Some(f) = line.strip_prefix(DONE) {
+        if let Some(h) = line.strip_prefix(HIT) {
+            self.hits.extend(Hit::parse(h));
+        } else if let Some(f) = line.strip_prefix(DONE) {
             self.file = Some(f.into());
         } else if let Some(e) = line.strip_prefix("ERROR:") {
             self.error = e.trim().into();
@@ -134,15 +202,18 @@ impl Download {
             }
         }
         let ok = self.child.wait().is_ok_and(|s| s.success());
+        if self.search && ok {
+            return Some(Update::Found(std::mem::take(&mut self.hits)));
+        }
         Some(match self.file.take() {
             Some(f) if ok => Update::Done(f),
             _ if !self.error.is_empty() => Update::Failed(self.error.clone()),
-            _ => Update::Failed(tr("unduhan gagal", "download failed").into()),
+            _ => Update::Failed(tr("yt-dlp gagal", "yt-dlp failed").into()),
         })
     }
 }
 
-impl Drop for Download {
+impl Drop for Job {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
             // SAFETY: the group of a child that is still ours.
@@ -166,6 +237,17 @@ mod tests {
         assert!(address("--exec=rm").is_none());
         assert!(address("https://example.com/youtu.be/x").is_none());
         assert!(address("https://youtu.be/").is_none());
+    }
+
+    #[test]
+    fn search_results_are_read() {
+        let hit = Hit::parse("-c0F3AYijyA\t282.0\tSutriadi\tRevive\tyour Pi").unwrap();
+        assert_eq!(hit.length, "4:42");
+        assert_eq!(hit.title, "Revive\tyour Pi");
+        assert_eq!(hit.url(), "https://www.youtube.com/watch?v=-c0F3AYijyA");
+        assert_eq!(Hit::parse("abcdefghijk\tNA\tNA\tLive").unwrap().length, "");
+        assert!(Hit::parse("UCxxxxxxxxxxxxxxxxxxxxxx\tNA\tA\tchannel").is_none());
+        assert_eq!(clock(3723), "1:02:03");
     }
 
     #[test]

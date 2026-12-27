@@ -1,15 +1,23 @@
-//! The small window that asks for a YouTube link and shows the download.
+//! The window that searches YouTube or takes a link, and shows the download.
 
 use crate::draw::{Canvas, Fonts, Rect, DARK, FACE, HILITE, LIGHT, SHADOW};
 use crate::tr::tr;
 use crate::x::{Res, X};
-use crate::youtube::{address, Download, Update};
+use crate::youtube::{address, Hit, Job, Update, RESULTS};
 use ruztpi_field::{clipboard, TextField};
 use std::path::PathBuf;
 use x11rb::protocol::xproto::Window;
 
-pub const W: i32 = 420;
-pub const H: i32 = 118;
+pub const W: i32 = 520;
+pub const H: i32 = 396;
+/// Two lines per result: the title, then the channel and length.
+const ROW: i32 = 34;
+const LIST: Rect = Rect {
+    x: 10,
+    y: 80,
+    w: W - 20,
+    h: ROW * RESULTS as i32 + 4,
+};
 const ERROR: u32 = 0xb8143c;
 const FIELD: Rect = Rect {
     x: 10,
@@ -33,7 +41,15 @@ const CANCEL: Rect = Rect {
 pub enum Action {
     Stay,
     Close,
+    Search(String),
     Download(String),
+}
+
+/// The last search, kept while the window is closed.
+#[derive(Default)]
+pub struct Found {
+    pub query: String,
+    pub hits: Vec<Hit>,
 }
 
 pub struct YtBox {
@@ -41,22 +57,29 @@ pub struct YtBox {
     /// The picture on the screen, to send only changes.
     pub shown: Vec<u32>,
     text: TextField,
-    job: Option<Download>,
+    pub found: Found,
+    /// The chosen result; typing clears it, so that Enter searches again.
+    sel: Option<usize>,
+    job: Option<Job>,
     status: String,
     failed: bool,
 }
 
 impl YtBox {
-    pub fn new(win: Window) -> Self {
+    pub fn new(win: Window, found: Found) -> Self {
         let mut text = TextField::default();
-        // A link that was just copied is what the user wants.
-        if let Some(url) = address(&clipboard::paste()) {
-            text.set(url);
+        // A link that was just copied is what the user wants; else the last search.
+        match address(&clipboard::paste()) {
+            Some(url) => text.set(url),
+            None => text.set(found.query.clone()),
         }
+        let sel = (text.text() == found.query && !found.hits.is_empty()).then_some(0);
         YtBox {
             win,
             shown: Vec::new(),
             text,
+            found,
+            sel,
             job: None,
             status: String::new(),
             failed: false,
@@ -73,25 +96,32 @@ impl YtBox {
         if self.job.is_some() {
             return Action::Stay;
         }
-        match address(self.text.text()) {
+        if let Some(hit) = self.sel.and_then(|i| self.found.hits.get(i)) {
+            return Action::Download(hit.url());
+        }
+        let text = self.text.text().trim();
+        match address(text) {
             Some(url) => Action::Download(url),
-            None => {
-                self.fail(tr("Ini bukan tautan YouTube", "This is not a YouTube link").into());
-                Action::Stay
-            }
+            None if text.is_empty() => Action::Stay,
+            None => Action::Search(text.into()),
         }
     }
 
-    pub fn started(&mut self, job: Result<Download, String>) {
+    /// What the main button does now.
+    fn label(&self) -> &'static str {
+        if self.sel.is_some() || address(self.text.text()).is_some() {
+            tr("Unduh & putar", "Download & play")
+        } else {
+            tr("Cari", "Search")
+        }
+    }
+
+    pub fn started(&mut self, job: Result<Job, String>, status: &str) {
         match job {
             Ok(j) => {
                 self.job = Some(j);
                 self.failed = false;
-                self.status = tr(
-                    "Mencari video... (bisa sekitar 1 menit)",
-                    "Looking up the video... (may take a minute)",
-                )
-                .into();
+                self.status = status.into();
             }
             Err(e) => self.fail(e),
         }
@@ -105,6 +135,20 @@ impl YtBox {
                 self.job = None;
                 return Some(file);
             }
+            Update::Found(hits) => {
+                self.job = None;
+                self.status = if hits.is_empty() {
+                    tr("Tidak ada video yang cocok", "No videos found").into()
+                } else {
+                    tr(
+                        "Pilih video, lalu Enter atau klik sekali lagi",
+                        "Choose a video, then press Enter or click it again",
+                    )
+                    .into()
+                };
+                self.sel = (!hits.is_empty()).then_some(0);
+                self.found.hits = hits;
+            }
             Update::Failed(why) => self.fail(why),
         }
         None
@@ -114,9 +158,24 @@ impl YtBox {
         match symbol {
             0xff1b => Action::Close,
             0xff0d | 0xff8d => self.submit(),
+            0xff52 | 0xff54 => {
+                let last = self.found.hits.len().checked_sub(1);
+                if let (Some(last), None) = (last, &self.job) {
+                    self.sel = Some(match (self.sel, symbol) {
+                        (None, _) => 0,
+                        (Some(i), 0xff52) => i.saturating_sub(1),
+                        (Some(i), _) => (i + 1).min(last),
+                    });
+                }
+                Action::Stay
+            }
             _ => {
                 if self.job.is_none() {
+                    let before = self.text.text().to_string();
                     self.text.key(symbol, ctrl, shift);
+                    if self.text.text() != before {
+                        self.sel = None;
+                    }
                 }
                 Action::Stay
             }
@@ -134,6 +193,16 @@ impl YtBox {
         if (button == 2 || button == 3) && FIELD.contains(x, y) && self.job.is_none() {
             self.text.select_all();
             self.text.paste(&clipboard::paste());
+            self.sel = None;
+        }
+        if button == 1 && LIST.contains(x, y) && self.job.is_none() {
+            let i = ((y - LIST.y - 2) / ROW).max(0) as usize;
+            if i < self.found.hits.len() {
+                if self.sel == Some(i) {
+                    return self.submit();
+                }
+                self.sel = Some(i);
+            }
         }
         Action::Stay
     }
@@ -146,8 +215,8 @@ impl YtBox {
             10,
             8,
             tr(
-                "Tautan YouTube (Ctrl+V untuk menempel):",
-                "YouTube link (Ctrl+V to paste):",
+                "Ketik kata kunci atau tempel tautan (Ctrl+V), lalu Enter:",
+                "Type words or paste a link (Ctrl+V), then press Enter:",
             ),
             false,
             DARK,
@@ -184,12 +253,26 @@ impl YtBox {
         let color = if self.failed { ERROR } else { DARK };
         let status = f.fit(&self.status, false, W - 20);
         f.text(&mut c, 10, FIELD.y + FIELD.h + 8, &status, false, color);
+        c.field(LIST, LIGHT);
+        for (i, hit) in self.found.hits.iter().take(RESULTS).enumerate() {
+            let y = LIST.y + 2 + i as i32 * ROW;
+            let chosen = self.sel == Some(i);
+            if chosen {
+                c.fill(Rect::new(LIST.x + 2, y, LIST.w - 4, ROW), HILITE);
+            }
+            let (first, second) = if chosen {
+                (LIGHT, LIGHT)
+            } else {
+                (DARK, SHADOW)
+            };
+            let title = f.fit(&hit.title, false, LIST.w - 16);
+            f.text(&mut c, LIST.x + 8, y + 2, &title, false, first);
+            let about = format!("{}   {}", hit.length, hit.channel);
+            let about = f.fit(about.trim(), false, LIST.w - 16);
+            f.text(&mut c, LIST.x + 8, y + 17, &about, false, second);
+        }
         for (r, label, enabled) in [
-            (
-                OK,
-                tr("Unduh & putar", "Download & play"),
-                self.job.is_none(),
-            ),
+            (OK, self.label(), self.job.is_none()),
             (CANCEL, tr("Batal", "Cancel"), true),
         ] {
             c.raised(r);

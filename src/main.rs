@@ -26,7 +26,7 @@ use x::{Res, X};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ButtonPressEvent, ConnectionExt, KeyPressEvent, ModMask, Window};
 use x11rb::protocol::Event;
-use ytbox::YtBox;
+use ytbox::{Found, YtBox};
 
 const W: i32 = 380;
 const H: i32 = 362;
@@ -141,6 +141,8 @@ struct App {
     track: Option<Track>,
     movie: Option<Movie>,
     youtube: Option<YtBox>,
+    /// The last YouTube search, for the next time the window opens.
+    found: Found,
     tags: tags::Tags,
     status: String,
     volume: Arc<AtomicU32>,
@@ -207,6 +209,7 @@ impl App {
             track: None,
             movie: None,
             youtube: None,
+            found: Found::default(),
             tags: Default::default(),
             status: String::new(),
             volume: Arc::new(AtomicU32::new(80)),
@@ -849,7 +852,7 @@ impl App {
                 tr("Buka dari YouTube", "Open from YouTube"),
                 &ruztpi::net_wm_icon(),
             )?;
-            self.youtube = Some(YtBox::new(win));
+            self.youtube = Some(YtBox::new(win, std::mem::take(&mut self.found)));
         }
         Ok(())
     }
@@ -857,6 +860,7 @@ impl App {
     fn close_youtube(&mut self) -> Res<()> {
         if let Some(y) = self.youtube.take() {
             self.x.conn.destroy_window(y.win)?;
+            self.found = y.found;
         }
         Ok(())
     }
@@ -883,9 +887,24 @@ impl App {
         match action {
             ytbox::Action::Stay => {}
             ytbox::Action::Close => self.close_youtube()?,
+            ytbox::Action::Search(query) => self.search(query),
             ytbox::Action::Download(url) => self.download(&url),
         }
         Ok(())
+    }
+
+    fn search(&mut self, query: String) {
+        if let Some(y) = &mut self.youtube {
+            let status = tr(
+                "Mencari... (bisa sekitar 1 menit)",
+                "Searching... (may take a minute)",
+            );
+            y.started(youtube::Job::search(&query), status);
+            y.found = Found {
+                query,
+                hits: Vec::new(),
+            };
+        }
     }
 
     fn download(&mut self, url: &str) {
@@ -896,7 +915,11 @@ impl App {
             .find(|d| d.is_dir())
             .unwrap_or(home);
         if let Some(y) = &mut self.youtube {
-            y.started(youtube::Download::start(url, &folder));
+            let status = tr(
+                "Menyiapkan video... (bisa sekitar 1 menit)",
+                "Preparing the video... (may take a minute)",
+            );
+            y.started(youtube::Job::download(url, &folder), status);
         }
     }
 
