@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=Ruztpi Player
-Comment=Memutar musik MP3 dan Ogg
-Comment[en]=Play MP3 and Ogg music
+Comment=Memutar musik dan video
+Comment[en]=Play music and video
 Exec=rplay %F
 Icon=ruztpi-player
 Terminal=false
 Categories=AudioVideo;Audio;Player;
-MimeType=audio/mpeg;audio/ogg;audio/x-vorbis+ogg;
+MimeType=audio/mpeg;audio/ogg;audio/x-vorbis+ogg;video/mp4;

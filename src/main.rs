@@ -1,14 +1,17 @@
-//! Ruztpi Player: MP3 and Ogg Vorbis for Raspberry Pi 1.
+//! Ruztpi Player: MP3, Ogg Vorbis and MP4 video for Raspberry Pi 1.
 
 mod audio;
 mod dec;
 mod draw;
+mod gst;
 mod ipc;
 mod list;
 mod ruztpi;
 mod tags;
 mod tr;
 mod x;
+mod youtube;
+mod ytbox;
 
 use audio::Track;
 use draw::{Canvas, Fonts, Rect, DARK, FACE, HILITE, LIGHT, SHADOW};
@@ -23,6 +26,7 @@ use x::{Res, X};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ButtonPressEvent, ConnectionExt, KeyPressEvent, ModMask, Window};
 use x11rb::protocol::Event;
+use ytbox::YtBox;
 
 const W: i32 = 380;
 const H: i32 = 362;
@@ -58,11 +62,15 @@ const BAR_Y: i32 = 330;
 const ROW_H: i32 = 17;
 const ROWS: usize = ((LIST.h - 4) / ROW_H) as usize;
 const SCROLL_W: i32 = 14;
+/// The window a video plays in: the size of a 360p video.
+const VIDEO_W: i32 = 640;
+const VIDEO_H: i32 = 360;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Button {
     Prev,
     Play,
+    YouTube,
     Stop,
     Next,
     Open,
@@ -73,7 +81,7 @@ enum Button {
     Clear,
 }
 
-fn buttons() -> [(Button, Rect, &'static str); 10] {
+fn buttons() -> [(Button, Rect, &'static str); 11] {
     let transport = |i: i32| Rect::new(8 + i * 36, BUTTONS_Y, 34, 26);
     let bar = |x: i32, w: i32| Rect::new(x, BAR_Y, w, 25);
     [
@@ -81,6 +89,11 @@ fn buttons() -> [(Button, Rect, &'static str); 10] {
         (Button::Play, transport(1), ""),
         (Button::Stop, transport(2), ""),
         (Button::Next, transport(3), ""),
+        (
+            Button::YouTube,
+            Rect::new(156, BUTTONS_Y, 72, 26),
+            "YouTube",
+        ),
         (Button::Open, bar(8, 68), tr("Tambah...", "Add...")),
         (Button::Folder, bar(78, 68), tr("Folder...", "Folder...")),
         (Button::Shuffle, bar(154, 52), tr("Acak", "Shuffle")),
@@ -88,6 +101,13 @@ fn buttons() -> [(Button, Rect, &'static str); 10] {
         (Button::Remove, bar(262, 56), tr("Hapus", "Remove")),
         (Button::Clear, bar(320, 52), tr("Kosong", "Clear")),
     ]
+}
+
+/// A playing video and its window.
+struct Movie {
+    // Dropped first: GStreamer draws into the window.
+    player: gst::Video,
+    win: Window,
 }
 
 /// The shared Open dialog, in its own window.
@@ -119,6 +139,8 @@ struct App {
     sel: usize,
     top: usize,
     track: Option<Track>,
+    movie: Option<Movie>,
+    youtube: Option<YtBox>,
     tags: tags::Tags,
     status: String,
     volume: Arc<AtomicU32>,
@@ -183,6 +205,8 @@ impl App {
             sel: 0,
             top: 0,
             track: None,
+            movie: None,
+            youtube: None,
             tags: Default::default(),
             status: String::new(),
             volume: Arc::new(AtomicU32::new(80)),
@@ -240,7 +264,7 @@ impl App {
         for p in paths {
             let p = std::path::absolute(p).unwrap_or_else(|_| p.clone());
             // Songs given by name are tried even with an unusual extension.
-            if p.is_file() && !list::is_audio(&p) {
+            if p.is_file() && !list::is_media(&p) {
                 found.push(p);
             } else {
                 list::collect(&p, &mut found, 0);
@@ -266,8 +290,8 @@ impl App {
         } else {
             FileDialog::open(&self.dir)
                 .multiple()
-                .extensions(&["mp3", "ogg", "oga"])
-                .type_label("MP3, Ogg")
+                .extensions(&["mp3", "ogg", "oga", "mp4", "m4v", "mov"])
+                .type_label("MP3, Ogg, MP4")
         };
         let (w, h) = (ruztpi_dialog::WIDTH, ruztpi_dialog::HEIGHT);
         let win = self.x.dialog(w, h, files.title(), &ruztpi::net_wm_icon())?;
@@ -371,13 +395,16 @@ impl App {
     }
 
     fn play(&mut self, i: usize) -> Res<()> {
-        self.track = None;
+        self.stop()?;
         let Some(path) = self.songs.get(i).cloned() else {
             return Ok(());
         };
         self.current = i;
         self.sel = i;
         self.reveal();
+        if list::is_video(&path) {
+            return self.play_video(&path);
+        }
         match Track::start(path.clone(), self.volume.clone()) {
             Ok(t) => {
                 self.tags = if list::is_ogg(&path) {
@@ -402,6 +429,80 @@ impl App {
             self.skip_broken()?;
         }
         Ok(())
+    }
+
+    fn play_video(&mut self, path: &Path) -> Res<()> {
+        self.tags = tags::Tags {
+            title: list::name(path),
+            artist: "Video".into(),
+        };
+        self.status.clear();
+        let title = format!("{} - Ruztpi Player", self.tags.title);
+        self.x.set_title(&title)?;
+        let win = self
+            .x
+            .dialog(VIDEO_W, VIDEO_H, &title, &ruztpi::net_wm_icon())?;
+        self.x.black(win)?;
+        // GStreamer uses its own connection, which must find the window.
+        self.x.sync()?;
+        match gst::Video::start(path, win, self.volume.load(Relaxed)) {
+            Ok(player) => self.movie = Some(Movie { player, win }),
+            Err(e) => {
+                self.x.conn.destroy_window(win)?;
+                self.status = e;
+                self.skip_broken()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Res<()> {
+        self.track = None;
+        if let Some(Movie { player, win }) = self.movie.take() {
+            drop(player);
+            self.x.conn.destroy_window(win)?;
+        }
+        Ok(())
+    }
+
+    fn idle(&self) -> bool {
+        self.track.is_none() && self.movie.is_none()
+    }
+
+    fn paused(&self) -> bool {
+        match (&self.track, &self.movie) {
+            (Some(t), _) => t.paused(),
+            (_, Some(m)) => m.player.paused(),
+            _ => false,
+        }
+    }
+
+    /// Position, length and units per second of what is playing.
+    fn times(&self) -> (u64, u64, u64) {
+        match (&self.track, &self.movie) {
+            (Some(t), _) => (t.pos(), t.frames, t.rate as u64),
+            (_, Some(m)) => {
+                let (pos, len) = m.player.times();
+                (pos, len, 1000)
+            }
+            _ => (0, 0, 1),
+        }
+    }
+
+    fn seek_position(&self, to: u64) {
+        if let Some(t) = &self.track {
+            t.seek(to);
+        }
+        if let Some(m) = &self.movie {
+            m.player.seek(to);
+        }
+    }
+
+    fn set_volume(&self, v: u32) {
+        self.volume.store(v, Relaxed);
+        if let Some(m) = &self.movie {
+            m.player.set_volume(v);
+        }
     }
 
     /// Go past a file that cannot be played, but not around the list forever.
@@ -434,20 +535,16 @@ impl App {
             r,
         ) {
             Some(i) => self.play(i),
-            None => {
-                self.track = None;
-                Ok(())
-            }
+            None => self.stop(),
         }
     }
 
     fn previous(&mut self) -> Res<()> {
         // Early in a song "previous" means the song before; later, the start of this one.
-        if let Some(t) = &self.track {
-            if t.pos() > 3 * t.rate as u64 {
-                t.seek(0);
-                return Ok(());
-            }
+        let (pos, _, rate) = self.times();
+        if !self.idle() && pos > 3 * rate {
+            self.seek_position(0);
+            return Ok(());
         }
         let n = self.songs.len();
         if n > 0 {
@@ -457,26 +554,28 @@ impl App {
     }
 
     fn toggle(&mut self) -> Res<()> {
-        match &self.track {
-            Some(t) => t.set_paused(!t.paused()),
-            None => {
-                self.failures = 0;
-                self.play(self.sel)?;
-            }
+        if let Some(t) = &self.track {
+            t.set_paused(!t.paused());
+        } else if let Some(m) = &mut self.movie {
+            m.player.set_paused(!m.player.paused());
+        } else {
+            self.failures = 0;
+            self.play(self.sel)?;
         }
         Ok(())
     }
 
     fn skip_seconds(&mut self, s: i64) {
-        if let Some(t) = &self.track {
-            let to = t.pos() as i64 + s * t.rate as i64;
-            t.seek(to.max(0) as u64);
+        if !self.idle() {
+            let (pos, _, rate) = self.times();
+            let to = pos as i64 + s * rate as i64;
+            self.seek_position(to.max(0) as u64);
         }
     }
 
     fn change_volume(&mut self, by: i32) {
         let v = (self.volume.load(Relaxed) as i32 + by).clamp(0, 100);
-        self.volume.store(v as u32, Relaxed);
+        self.set_volume(v as u32);
     }
 
     /// Scroll so that the selected row is visible.
@@ -512,7 +611,8 @@ impl App {
         match b {
             Button::Prev => self.previous()?,
             Button::Play => self.toggle()?,
-            Button::Stop => self.track = None,
+            Button::Stop => self.stop()?,
+            Button::YouTube => self.open_youtube()?,
             Button::Next => self.advance(true)?,
             Button::Open => self.choose(false)?,
             Button::Folder => self.choose(true)?,
@@ -522,7 +622,7 @@ impl App {
                 if self.sel < self.songs.len() {
                     self.songs.remove(self.sel);
                     if self.sel == self.current {
-                        self.track = None;
+                        self.stop()?;
                     } else if self.sel < self.current {
                         self.current -= 1;
                     }
@@ -530,7 +630,7 @@ impl App {
                 }
             }
             Button::Clear => {
-                self.track = None;
+                self.stop()?;
                 self.songs.clear();
                 (self.sel, self.top, self.current) = (0, 0, 0);
                 self.status.clear();
@@ -581,6 +681,7 @@ impl App {
             (_, Some('n')) => self.press(Button::Next)?,
             (_, Some('p')) => self.press(Button::Prev)?,
             (_, Some('s')) => self.press(Button::Stop)?,
+            (_, Some('y')) => self.press(Button::YouTube)?,
             (_, Some('o')) => self.press(Button::Open)?,
             (_, Some('f')) => self.press(Button::Folder)?,
             (_, Some('a')) => self.press(Button::Shuffle)?,
@@ -596,14 +697,12 @@ impl App {
         let along = |r: Rect| ((px - r.x - 4).clamp(0, r.w - 8) as u64, (r.w - 8) as u64);
         match self.drag {
             Drag::Seek => {
-                if let Some(t) = &self.track {
-                    let (a, b) = along(SEEK);
-                    self.seek_to = t.frames * a / b;
-                }
+                let (a, b) = along(SEEK);
+                self.seek_to = self.times().1 * a / b;
             }
             Drag::Volume => {
                 let (a, b) = along(VOLUME);
-                self.volume.store((a * 100 / b) as u32, Relaxed);
+                self.set_volume((a * 100 / b) as u32);
             }
             Drag::Scroll => {
                 let max = self.songs.len().saturating_sub(ROWS) as i32;
@@ -630,8 +729,7 @@ impl App {
             1 => {
                 if let Some(b) = buttons().iter().find(|b| b.1.contains(px, py)) {
                     self.pressed = Some(b.0);
-                } else if SEEK.contains(px, py) && self.track.as_ref().is_some_and(|t| t.frames > 0)
-                {
+                } else if SEEK.contains(px, py) && self.times().1 > 0 {
                     self.drag = Drag::Seek;
                 } else if VOLUME.contains(px, py) {
                     self.drag = Drag::Volume;
@@ -665,9 +763,7 @@ impl App {
             return Ok(());
         }
         if self.drag == Drag::Seek {
-            if let Some(t) = &self.track {
-                t.seek(self.seek_to);
-            }
+            self.seek_position(self.seek_to);
         }
         self.drag = Drag::None;
         if let Some(p) = self.pressed.take() {
@@ -692,17 +788,29 @@ impl App {
             // Both windows are drawn again.
             self.shown.clear();
             self.dialog_shown.clear();
+            if let Some(y) = &mut self.youtube {
+                y.shown.clear();
+            }
+            if let Some(m) = &self.movie {
+                m.player.expose();
+            }
             return Ok(());
         }
         if self.chooser.as_ref().is_some_and(|c| c.win == window) {
             return self.chooser_event(ev);
+        }
+        if self.youtube.as_ref().is_some_and(|y| y.win == window) {
+            return self.youtube_event(ev);
+        }
+        if self.movie.as_ref().is_some_and(|m| m.win == window) {
+            return self.movie_event(ev);
         }
         match ev {
             Event::ClientMessage(e) if e.data.as_data32()[0] == self.x.a.WM_DELETE_WINDOW => {
                 self.quit = true
             }
             // The open dialog takes the input.
-            _ if self.chooser.is_some() || window != self.x.win => {}
+            _ if self.chooser.is_some() || self.youtube.is_some() || window != self.x.win => {}
             Event::KeyPress(e) => self.key(e)?,
             Event::ButtonPress(e) => self.button_press(e)?,
             Event::ButtonRelease(e) => self.button_release(e)?,
@@ -712,8 +820,116 @@ impl App {
         Ok(())
     }
 
+    /// The video window: the keys of the player, a click pauses, closing stops.
+    fn movie_event(&mut self, ev: Event) -> Res<()> {
+        match ev {
+            Event::ClientMessage(e) if e.data.as_data32()[0] == self.x.a.WM_DELETE_WINDOW => {
+                self.stop()?
+            }
+            Event::KeyPress(e) => match self.symbol(&e) {
+                0xff1b => self.stop()?,
+                _ => self.key(e)?,
+            },
+            Event::ButtonPress(e) => match e.detail {
+                1 => self.toggle()?,
+                4 => self.change_volume(5),
+                5 => self.change_volume(-5),
+                _ => {}
+            },
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn open_youtube(&mut self) -> Res<()> {
+        if self.youtube.is_none() && self.chooser.is_none() {
+            let win = self.x.dialog(
+                ytbox::W,
+                ytbox::H,
+                tr("Buka dari YouTube", "Open from YouTube"),
+                &ruztpi::net_wm_icon(),
+            )?;
+            self.youtube = Some(YtBox::new(win));
+        }
+        Ok(())
+    }
+
+    fn close_youtube(&mut self) -> Res<()> {
+        if let Some(y) = self.youtube.take() {
+            self.x.conn.destroy_window(y.win)?;
+        }
+        Ok(())
+    }
+
+    fn youtube_event(&mut self, ev: Event) -> Res<()> {
+        let action = match ev {
+            Event::ClientMessage(e) if e.data.as_data32()[0] == self.x.a.WM_DELETE_WINDOW => {
+                ytbox::Action::Close
+            }
+            Event::KeyPress(e) => {
+                let has = |m: ModMask| u16::from(e.state) & u16::from(m) != 0;
+                let symbol = self.symbol(&e);
+                match &mut self.youtube {
+                    Some(y) => y.key(symbol, has(ModMask::CONTROL), has(ModMask::SHIFT)),
+                    None => return Ok(()),
+                }
+            }
+            Event::ButtonPress(e) => match &mut self.youtube {
+                Some(y) => y.click(e.detail, e.event_x.into(), e.event_y.into()),
+                None => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        match action {
+            ytbox::Action::Stay => {}
+            ytbox::Action::Close => self.close_youtube()?,
+            ytbox::Action::Download(url) => self.download(&url),
+        }
+        Ok(())
+    }
+
+    fn download(&mut self, url: &str) {
+        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        let folder = ["Video", "Media"]
+            .iter()
+            .map(|d| home.join(d))
+            .find(|d| d.is_dir())
+            .unwrap_or(home);
+        if let Some(y) = &mut self.youtube {
+            y.started(youtube::Download::start(url, &folder));
+        }
+    }
+
+    /// Follow a download, and play the video when it is there.
+    fn tick_youtube(&mut self) -> Res<()> {
+        if let Some(file) = self.youtube.as_mut().and_then(YtBox::poll) {
+            self.close_youtube()?;
+            if let Some(i) = self.add(&[file]) {
+                self.failures = 0;
+                self.play(i)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Follow the playback thread.
     fn tick(&mut self) -> Res<()> {
+        self.tick_youtube()?;
+        if let Some(m) = &self.movie {
+            match m.player.state() {
+                gst::State::Running => {
+                    if m.player.times().0 > 1000 {
+                        self.failures = 0;
+                    }
+                }
+                gst::State::Ended => self.advance(false)?,
+                gst::State::Failed(e) => {
+                    self.stop()?;
+                    self.status = e;
+                }
+            }
+            return Ok(());
+        }
         let Some(t) = &self.track else { return Ok(()) };
         if t.pos() > t.rate as u64 {
             self.failures = 0;
@@ -773,7 +989,13 @@ impl App {
     }
 
     fn draw(&mut self) -> Res<()> {
-        let playing = self.track.as_ref().is_some_and(|t| !t.paused());
+        let playing = !self.idle() && !self.paused();
+        let idle = self.idle();
+        let paused = self.paused();
+        let (mut pos, len, rate) = self.times();
+        if self.drag == Drag::Seek {
+            pos = self.seek_to;
+        }
         let c = &mut self.canvas;
         let f = &mut self.f;
         c.fill(Rect::new(0, 0, W, H), FACE);
@@ -800,19 +1022,14 @@ impl App {
         };
         let second = f.fit(second, false, room);
         f.text(c, INFO.x + 8, INFO.y + 21, &second, false, color);
-        let (mut pos, mut len, mut rate) = (0, 0, 1);
-        if let Some(t) = &self.track {
-            (pos, len, rate) = (t.pos(), t.frames, t.rate as u64);
-            if self.drag == Drag::Seek {
-                pos = self.seek_to;
-            }
-        }
         let clock = format!("{} / {}", time(pos / rate), time(len / rate));
         f.text(c, INFO.x + 8, INFO.y + 37, &clock, false, DARK);
-        let state = match &self.track {
-            Some(t) if t.paused() => tr("Jeda", "Paused"),
-            Some(_) => tr("Memutar", "Playing"),
-            None => tr("Berhenti", "Stopped"),
+        let state = if idle {
+            tr("Berhenti", "Stopped")
+        } else if paused {
+            tr("Jeda", "Paused")
+        } else {
+            tr("Memutar", "Playing")
         };
         let w = f.width(state, false);
         f.text(
@@ -860,7 +1077,7 @@ impl App {
         let width = LIST.w - 4 - bar;
         for (row, i) in (top..count.min(top + ROWS)).enumerate() {
             let y = LIST.y + 2 + row as i32 * ROW_H;
-            let bold = self.track.is_some() && i == self.current;
+            let bold = !idle && i == self.current;
             let text = format!("{}. {}", i + 1, list::name(&self.songs[i]));
             let color = if i == sel {
                 c.fill(Rect::new(LIST.x + 2, y, width, ROW_H), HILITE);
@@ -893,6 +1110,9 @@ impl App {
         } else {
             self.dialog_shown.clear();
         }
+        if let Some(y) = &mut self.youtube {
+            y.draw(&self.x, f)?;
+        }
         // Send only the rows that changed.
         let rows = |y: i32| (y * W) as usize..((y + 1) * W) as usize;
         let changed = |y: &i32| self.shown.get(rows(*y)) != Some(&c.px[rows(*y)]);
@@ -920,6 +1140,7 @@ impl App {
             if let Some(files) = socket.as_ref().and_then(ipc::receive) {
                 self.x.raise()?;
                 self.close_chooser()?;
+                self.close_youtube()?;
                 self.open_files(&files)?;
             }
             self.tick()?;
@@ -938,7 +1159,8 @@ impl App {
                 self.event(ev)?;
                 continue;
             }
-            let playing = self.track.as_ref().is_some_and(|t| !t.paused());
+            // A download and a video are followed by looking, like the music.
+            let playing = !self.idle() && !self.paused() || self.youtube.is_some();
             let poll = |fd| libc::pollfd {
                 fd,
                 events: libc::POLLIN,
@@ -966,7 +1188,7 @@ fn main() {
     if let Some(a) = files.first().and_then(|f| f.to_str()) {
         match a {
             "--version" => return println!("rplay {}", env!("CARGO_PKG_VERSION")),
-            "--help" => return println!("usage: rplay [MP3, Ogg files or folders...]"),
+            "--help" => return println!("usage: rplay [MP3, Ogg, MP4 files or folders...]"),
             _ => {}
         }
     }

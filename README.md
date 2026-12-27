@@ -1,6 +1,6 @@
 # Ruztpi Player (`rplay`)
 
-Pemutar musik MP3 dan Ogg Vorbis yang ringan untuk Raspberry Pi 1 (Alpine Linux, X11).
+Pemutar musik MP3 dan Ogg Vorbis serta video MP4 yang ringan untuk Raspberry Pi 1 (Alpine Linux, X11).
 
 ![Tampilan Ruztpi Player](docs/tampilan.png)
 
@@ -8,6 +8,8 @@ Pemutar musik MP3 dan Ogg Vorbis yang ringan untuk Raspberry Pi 1 (Alpine Linux,
 - **Tambah...** menambah satu atau banyak lagu (Ctrl+klik, Shift+klik, Ctrl+A); **Folder...** menambah seluruh isi folder. Keduanya memakai dialog bersama Ruztpi.
 - Daftar putar hanya berisi lagu yang Anda tambahkan.
 - Judul dan artis dari tag ID3 atau Vorbis.
+- Video MP4 (H.264) tampil di jendela 640x360. Di Raspberry Pi videonya diurai oleh chip video. Klik videonya untuk jeda, roda tetikus untuk volume, tutup jendelanya untuk berhenti.
+- **YouTube** mengunduh satu video 360p dari tautannya ke `~/Video` (atau `~/Media`), memasukkannya ke daftar putar, lalu memutarnya. Di Pi 1, video tutorial pendek butuh sekitar 2,5 menit.
 - Satu jendela saja: `rplay lagu.mp3` saat pemutar sudah terbuka menambahkan lagu ke jendela itu.
 
 ## Tombol papan ketik
@@ -20,6 +22,7 @@ Pemutar musik MP3 dan Ogg Vorbis yang ringan untuk Raspberry Pi 1 (Alpine Linux,
 | Atas, bawah, Enter | pilih dan putar |
 | `+`, `-` | volume |
 | `a`, `r` | acak, ulang |
+| `y` | buka dari YouTube |
 | `o`, `f` | tambah lagu, tambah folder |
 | Delete | hapus dari daftar |
 | Ctrl+Q | keluar |
@@ -28,6 +31,14 @@ Pemutar musik MP3 dan Ogg Vorbis yang ringan untuk Raspberry Pi 1 (Alpine Linux,
 
 `libmpg123` dan `libvorbisfile` untuk membaca berkas, `aplay` (paket `alsa-utils`) untuk suara,
 dan font DejaVu.
+
+Video dan YouTube bersifat tambahan: musik tetap jalan tanpa paket-paket ini.
+
+```sh
+apk add gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav yt-dlp ffmpeg
+```
+
+YouTube diambil dengan klien `visionos` milik `yt-dlp`, tanpa menjalankan JavaScript YouTube. YouTube bisa menutup cara ini sewaktu-waktu; perbarui `yt-dlp` bila unduhan gagal.
 
 ```sh
 apk add cargo mpg123-dev libvorbis-dev

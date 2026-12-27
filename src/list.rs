@@ -15,8 +15,13 @@ pub fn is_ogg(p: &Path) -> bool {
     matches!(extension(p).as_str(), "ogg" | "oga")
 }
 
-pub fn is_audio(p: &Path) -> bool {
-    extension(p) == "mp3" || is_ogg(p)
+pub fn is_video(p: &Path) -> bool {
+    matches!(extension(p).as_str(), "mp4" | "m4v" | "mov")
+}
+
+/// Whether the player can play it, music or video.
+pub fn is_media(p: &Path) -> bool {
+    extension(p) == "mp3" || is_ogg(p) || is_video(p)
 }
 
 pub fn name(p: &Path) -> String {
@@ -70,7 +75,7 @@ pub fn entries(dir: &Path) -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
         }
         if p.is_dir() {
             dirs.push(p);
-        } else if is_audio(&p) {
+        } else if is_media(&p) {
             songs.push(p);
         }
     }
@@ -94,7 +99,7 @@ pub fn collect(path: &Path, out: &mut Vec<PathBuf>, depth: u32) {
                 }
             }
         }
-    } else if is_audio(path) {
+    } else if is_media(path) {
         out.push(path.to_path_buf());
     }
 }
@@ -148,9 +153,10 @@ mod tests {
     }
 
     #[test]
-    fn only_audio_files() {
-        assert!(is_audio(Path::new("a.MP3")) && is_audio(Path::new("a.ogg")));
-        assert!(!is_audio(Path::new("a.jpg")) && !is_audio(Path::new("mp3")));
+    fn only_media_files() {
+        assert!(is_media(Path::new("a.MP3")) && is_media(Path::new("a.ogg")));
+        assert!(is_video(Path::new("a.MP4")) && !is_video(Path::new("a.mp3")));
+        assert!(!is_media(Path::new("a.jpg")) && !is_media(Path::new("mp3")));
     }
 
     #[test]
