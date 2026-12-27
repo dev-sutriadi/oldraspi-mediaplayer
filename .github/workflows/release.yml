@@ -50,12 +50,6 @@ jobs:
           tar -C dist -czf dist/rplay-armv6-musl.tar.gz rplay-armv6-musl
           (cd dist && sha256sum rplay-armv6-musl.tar.gz > rplay-armv6-musl.tar.gz.sha256)
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rplay-armv6-musl
-          path: dist/rplay-armv6-musl.tar.gz*
-          if-no-files-found: error
-
       # Cargo.toml decides the version; a version that already has a tag publishes nothing.
       - name: Release a new version
         if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
