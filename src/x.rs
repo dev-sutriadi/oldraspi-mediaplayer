@@ -169,6 +169,20 @@ impl X {
         Ok(win)
     }
 
+    /// Black behind a video.
+    pub fn black(&self, win: Window) -> Res<()> {
+        let aux = ChangeWindowAttributesAux::new().background_pixel(self.pixel(0));
+        self.conn.change_window_attributes(win, &aux)?;
+        self.conn.clear_area(false, win, 0, 0, 0, 0)?;
+        Ok(())
+    }
+
+    /// Wait until the server has done everything asked so far.
+    pub fn sync(&self) -> Res<()> {
+        self.conn.get_input_focus()?.reply()?;
+        Ok(())
+    }
+
     pub fn set_title(&self, title: &str) -> Res<()> {
         self.name(self.win, title)
     }

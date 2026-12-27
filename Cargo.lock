@@ -76,13 +76,14 @@ dependencies = [
 
 [[package]]
 name = "rplay"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ab_glyph",
  "libc",
  "memmap2",
  "ruztpi-bidi",
  "ruztpi-dialog",
+ "ruztpi-field",
  "x11rb",
 ]
 
@@ -114,6 +115,14 @@ source = "git+https://github.com/dev-sutriadi/oldraspi-common?tag=v0.3.0#eaf852e
 dependencies = [
  "ruztpi-icons",
  "ruztpi-ui",
+]
+
+[[package]]
+name = "ruztpi-field"
+version = "0.10.0"
+source = "git+https://github.com/dev-sutriadi/oldraspi-common?rev=6cf33f99b893ec3abb70a786ff38b5acca5bdde8#6cf33f99b893ec3abb70a786ff38b5acca5bdde8"
+dependencies = [
+ "x11rb",
 ]
 
 [[package]]
