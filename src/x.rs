@@ -18,6 +18,8 @@ x11rb::atom_manager! {
         _NET_WM_ICON,
         _NET_WM_NAME,
         _NET_WM_PID,
+        _NET_WM_STATE,
+        _NET_WM_STATE_FULLSCREEN,
     }
 }
 
@@ -122,7 +124,8 @@ impl X {
                         | EventMask::KEY_PRESS
                         | EventMask::BUTTON_PRESS
                         | EventMask::BUTTON_RELEASE
-                        | EventMask::BUTTON1_MOTION,
+                        | EventMask::BUTTON1_MOTION
+                        | EventMask::STRUCTURE_NOTIFY,
                 ),
         )?;
         let (c, a) = (&self.conn, &self.a);
@@ -167,6 +170,48 @@ impl X {
         hints.set_normal_hints(c, win)?;
         c.map_window(win)?;
         Ok(win)
+    }
+
+    /// Ask the window manager to fill the screen with `win`, or to stop doing so.
+    /// The pointer is hidden while it does.
+    pub fn fullscreen(&self, win: Window, on: bool) -> Res<()> {
+        let ev = ClientMessageEvent::new(
+            32,
+            win,
+            self.a._NET_WM_STATE,
+            [u32::from(on), self.a._NET_WM_STATE_FULLSCREEN, 0, 1, 0],
+        );
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.conn.send_event(false, self.root, mask, ev)?;
+        let cursor = if on {
+            self.blank_cursor()?
+        } else {
+            x11rb::NONE
+        };
+        let aux = ChangeWindowAttributesAux::new().cursor(cursor);
+        self.conn.change_window_attributes(win, &aux)?;
+        if on {
+            self.conn.free_cursor(cursor)?;
+        }
+        Ok(())
+    }
+
+    fn blank_cursor(&self) -> Res<Cursor> {
+        let c = &self.conn;
+        let (pixmap, gc, cursor) = (c.generate_id()?, c.generate_id()?, c.generate_id()?);
+        c.create_pixmap(1, pixmap, self.root, 1, 1)?;
+        c.create_gc(gc, pixmap, &CreateGCAux::new().foreground(0))?;
+        let dot = Rectangle {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        c.poly_fill_rectangle(pixmap, gc, &[dot])?;
+        c.create_cursor(cursor, pixmap, pixmap, 0, 0, 0, 0, 0, 0, 0, 0)?;
+        c.free_gc(gc)?;
+        c.free_pixmap(pixmap)?;
+        Ok(cursor)
     }
 
     /// Black behind a video.

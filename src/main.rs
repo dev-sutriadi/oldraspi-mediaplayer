@@ -142,6 +142,12 @@ struct App {
     top: usize,
     track: Option<Track>,
     movie: Option<Movie>,
+    /// Videos fill the screen; kept from one video to the next.
+    fullscreen: bool,
+    /// The volume before muting.
+    muted: Option<u32>,
+    /// When the video was last clicked, to see a double click.
+    movie_click: u32,
     youtube: Option<YtBox>,
     enable: Option<Enable>,
     /// The last YouTube search, for the next time the window opens.
@@ -211,6 +217,9 @@ impl App {
             top: 0,
             track: None,
             movie: None,
+            fullscreen: false,
+            muted: None,
+            movie_click: 0,
             youtube: None,
             enable: None,
             found: Found::default(),
@@ -256,7 +265,7 @@ impl App {
         }
         let text = format!(
             "volume={}\nshuffle={}\nrepeat={}\ndir={}\n",
-            self.volume.load(Relaxed),
+            self.muted.unwrap_or_else(|| self.volume.load(Relaxed)),
             self.shuffle as u8,
             self.repeat as u8,
             self.dir.display()
@@ -457,7 +466,12 @@ impl App {
         // GStreamer uses its own connection, which must find the window.
         self.x.sync()?;
         match gst::Video::start(path, win, self.volume.load(Relaxed)) {
-            Ok(player) => self.movie = Some(Movie { player, win }),
+            Ok(player) => {
+                self.movie = Some(Movie { player, win });
+                if self.fullscreen {
+                    self.x.fullscreen(win, true)?;
+                }
+            }
             Err(e) => {
                 self.x.conn.destroy_window(win)?;
                 self.status = e;
@@ -584,7 +598,34 @@ impl App {
         }
     }
 
+    fn toggle_mute(&mut self) {
+        match self.muted.take() {
+            Some(v) => self.set_volume(v),
+            None => {
+                self.muted = Some(self.volume.load(Relaxed));
+                self.set_volume(0);
+            }
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) -> Res<()> {
+        if let Some(m) = &self.movie {
+            self.fullscreen = !self.fullscreen;
+            self.x.fullscreen(m.win, self.fullscreen)?;
+        }
+        Ok(())
+    }
+
+    /// Jump to so many tenths of the song or video.
+    fn jump(&mut self, tenths: u64) {
+        let len = self.times().1;
+        if len > 0 {
+            self.seek_position(len * tenths / 10);
+        }
+    }
+
     fn change_volume(&mut self, by: i32) {
+        self.muted = None;
         let v = (self.volume.load(Relaxed) as i32 + by).clamp(0, 100);
         self.set_volume(v as u32);
     }
@@ -622,7 +663,10 @@ impl App {
         match b {
             Button::Prev => self.previous()?,
             Button::Play => self.toggle()?,
-            Button::Stop => self.stop()?,
+            Button::Stop => {
+                self.fullscreen = false;
+                self.stop()?
+            }
             Button::YouTube => self.open_youtube()?,
             Button::Next => self.advance(true)?,
             Button::Open => self.choose(false)?,
@@ -684,17 +728,21 @@ impl App {
             (0xff56, _) => self.move_sel(ROWS as isize),
             (0xff50, _) => self.move_sel(isize::MIN / 2),
             (0xff57, _) => self.move_sel(isize::MAX / 2),
-            (0xff51, _) => self.skip_seconds(-10),
-            (0xff53, _) => self.skip_seconds(10),
+            (0xff51, _) | (_, Some('j')) => self.skip_seconds(-10),
+            (0xff53, _) | (_, Some('l')) => self.skip_seconds(10),
+            // F11
+            (0xffc8, _) | (_, Some('f')) => self.toggle_fullscreen()?,
+            (_, Some('m')) => self.toggle_mute(),
+            (_, Some(c @ '0'..='9')) => self.jump(u64::from(c as u8 - b'0')),
             (0xffff, _) => self.press(Button::Remove)?,
             (_, Some('q')) if ctrl => self.quit = true,
-            (_, Some(' ')) => self.press(Button::Play)?,
+            (_, Some(' ' | 'k')) => self.press(Button::Play)?,
             (_, Some('n')) => self.press(Button::Next)?,
             (_, Some('p')) => self.press(Button::Prev)?,
             (_, Some('s')) => self.press(Button::Stop)?,
             (_, Some('y')) => self.press(Button::YouTube)?,
             (_, Some('o')) => self.press(Button::Open)?,
-            (_, Some('f')) => self.press(Button::Folder)?,
+            (_, Some('d')) => self.press(Button::Folder)?,
             (_, Some('a')) => self.press(Button::Shuffle)?,
             (_, Some('r')) => self.press(Button::Repeat)?,
             (_, Some('=' | '+')) | (0xffab, _) => self.change_volume(5),
@@ -713,6 +761,7 @@ impl App {
             }
             Drag::Volume => {
                 let (a, b) = along(VOLUME);
+                self.muted = None;
                 self.set_volume((a * 100 / b) as u32);
             }
             Drag::Scroll => {
@@ -793,6 +842,7 @@ impl App {
             Event::ButtonPress(e) | Event::ButtonRelease(e) => e.event,
             Event::MotionNotify(e) => e.event,
             Event::ClientMessage(e) => e.window,
+            Event::ConfigureNotify(e) => e.window,
             _ => return Ok(()),
         };
         if matches!(ev, Event::Expose(_)) {
@@ -844,14 +894,37 @@ impl App {
     fn movie_event(&mut self, ev: Event) -> Res<()> {
         match ev {
             Event::ClientMessage(e) if e.data.as_data32()[0] == self.x.a.WM_DELETE_WINDOW => {
-                self.stop()?
+                self.press(Button::Stop)?
+            }
+            // The picture follows the size of its window.
+            Event::ConfigureNotify(_) => {
+                if let Some(m) = &self.movie {
+                    m.player.expose();
+                }
             }
             Event::KeyPress(e) => match self.symbol(&e) {
-                0xff1b => self.stop()?,
+                // Escape leaves the full screen first, then closes the video.
+                0xff1b if self.fullscreen => self.toggle_fullscreen()?,
+                0xff1b => self.press(Button::Stop)?,
+                // There is no list here: up and down are the volume.
+                0xff52 => self.change_volume(5),
+                0xff54 => self.change_volume(-5),
+                // Page Up and Page Down: a minute on, a minute back.
+                0xff55 => self.skip_seconds(60),
+                0xff56 => self.skip_seconds(-60),
+                0xff50 => self.jump(0),
                 _ => self.key(e)?,
             },
             Event::ButtonPress(e) => match e.detail {
-                1 => self.toggle()?,
+                1 => {
+                    // The first click of a double click paused, the second plays again.
+                    let double = e.time.wrapping_sub(self.movie_click) < 400;
+                    self.movie_click = if double { 0 } else { e.time };
+                    self.toggle()?;
+                    if double {
+                        self.toggle_fullscreen()?;
+                    }
+                }
                 4 => self.change_volume(5),
                 5 => self.change_volume(-5),
                 _ => {}
