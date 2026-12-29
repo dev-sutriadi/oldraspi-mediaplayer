@@ -16,16 +16,21 @@ Pemutar musik MP3 dan Ogg Vorbis serta video MP4 yang ringan untuk Raspberry Pi 
 
 | Tombol | Fungsi |
 |---|---|
-| Spasi | putar atau jeda |
+| Spasi, `k` | putar atau jeda |
 | `n`, `p`, `s` | berikutnya, sebelumnya, berhenti |
-| Kiri, kanan | mundur atau maju 10 detik |
+| Kiri, kanan, `j`, `l` | mundur atau maju 10 detik |
+| `0` sampai `9` | loncat ke 0% sampai 90% |
+| `f`, F11 | video layar penuh |
+| `m` | bisukan |
 | Atas, bawah, Enter | pilih dan putar |
 | `+`, `-` | volume |
 | `a`, `r` | acak, ulang |
 | `y` | buka dari YouTube |
-| `o`, `f` | tambah lagu, tambah folder |
+| `o`, `d` | tambah lagu, tambah folder |
 | Delete | hapus dari daftar |
 | Ctrl+Q | keluar |
+
+Di jendela video: klik dua kali untuk layar penuh, `Esc` keluar dari layar penuh (sekali lagi menutup video), atas dan bawah untuk volume, Page Up dan Page Down untuk maju atau mundur 1 menit, Home untuk kembali ke awal.
 
 ## Kebutuhan
 
