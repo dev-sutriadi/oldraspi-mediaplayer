@@ -2,9 +2,9 @@
 //! music needs none of it. On the Pi the H.264 decoder and the colour conversion are done by
 //! the video chip (`v4l2h264dec`, `v4l2convert`); elsewhere GStreamer picks a software decoder.
 
+use crate::mp4::{Info, Turn};
 use crate::tr::tr;
 use std::ffi::{CStr, CString};
-use std::io::{Read, Seek, SeekFrom};
 use std::os::raw::{c_char, c_int, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -69,6 +69,7 @@ library! {
     gst_parse_launch: fn(*const c_char, *mut *mut GError) -> Ptr;
     gst_bin_get_by_name: fn(Ptr, *const c_char) -> Ptr;
     gst_element_set_state: fn(Ptr, c_int) -> c_int;
+    gst_element_get_state: fn(Ptr, *mut c_int, *mut c_int, u64) -> c_int;
     gst_element_query_position: fn(Ptr, c_int, *mut i64) -> c_int;
     gst_element_query_duration: fn(Ptr, c_int, *mut i64) -> c_int;
     gst_element_seek_simple: fn(Ptr, c_int, c_int, i64) -> c_int;
@@ -119,6 +120,7 @@ pub fn ready() -> bool {
     let Ok(api) = api() else { return false };
     [
         c"qtdemux",
+        c"videoflip",
         c"h264parse",
         c"ximagesink",
         c"alsasink",
@@ -149,48 +151,25 @@ fn exists(api: &Api, element: &CStr) -> bool {
     }
 }
 
-/// Whether the MP4 file has a sound track. A pipeline with a sound output that gets no
-/// data never ends, so a silent video is played without one.
-fn has_sound(file: impl Read + Seek) -> bool {
-    find_sound(file).unwrap_or(true)
-}
-
-/// Look through the `moov` box, which may be at either end of the file.
-fn find_sound(mut file: impl Read + Seek) -> Option<bool> {
-    loop {
-        let mut head = [0; 8];
-        file.read_exact(&mut head).ok()?;
-        let mut size = u64::from(u32::from_be_bytes(head[..4].try_into().ok()?));
-        let mut used = 8;
-        if size == 1 {
-            let mut long = [0; 8];
-            file.read_exact(&mut long).ok()?;
-            size = u64::from_be_bytes(long);
-            used = 16;
-        }
-        let body = size.checked_sub(used)?;
-        if &head[4..] == b"moov" {
-            let mut moov = Vec::new();
-            file.take(body.min(16 << 20)).read_to_end(&mut moov).ok()?;
-            // A handler box: "hdlr", version and flags, a zero word, then the kind.
-            return Some(
-                moov.windows(16)
-                    .any(|w| &w[..4] == b"hdlr" && &w[12..] == b"soun"),
-            );
-        }
-        file.seek(SeekFrom::Current(i64::try_from(body).ok()?))
-            .ok()?;
-    }
-}
-
-/// The pipeline for one MP4 file; `hardware` uses the Pi's video chip.
-fn description(hardware: bool, sound: bool) -> String {
+/// The pipeline for one MP4 file; `hardware` uses the Pi's video chip. The picture is
+/// scaled to `size`, the size on the screen, and turned upright after that, which is cheaper.
+fn description(hardware: bool, info: &Info, size: (u32, u32)) -> String {
     let video = if hardware {
         "h264parse ! v4l2h264dec ! v4l2convert"
     } else {
         "decodebin ! videoconvert ! videoscale"
     };
-    let audio = if sound {
+    let (w, h) = match info.turn {
+        Turn::Right | Turn::Left => (size.1, size.0),
+        _ => size,
+    };
+    let turn = match info.turn {
+        Turn::None => "",
+        Turn::Right => "videoflip method=clockwise ! ",
+        Turn::Half => "videoflip method=rotate-180 ! ",
+        Turn::Left => "videoflip method=counterclockwise ! ",
+    };
+    let audio = if info.sound {
         " d. ! audio/mpeg ! queue ! decodebin ! audioconvert ! audioresample ! \
          volume name=vol ! alsasink"
     } else {
@@ -198,7 +177,9 @@ fn description(hardware: bool, sound: bool) -> String {
     };
     format!(
         "filesrc name=src ! qtdemux name=d \
-         d. ! video/x-h264 ! queue ! {video} ! ximagesink name=sink force-aspect-ratio=true{audio}"
+         d. ! video/x-h264 ! queue ! {video} ! \
+         video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1 ! {turn}\
+         ximagesink name=sink{audio}"
     )
 }
 
@@ -234,12 +215,18 @@ pub enum State {
 }
 
 impl Video {
-    /// Start `path`, drawing into the X window `window`.
-    pub fn start(path: &Path, window: u32, volume: u32) -> Result<Self, String> {
+    /// Start `path` at `from` milliseconds, drawing into the X window `window` of `size`.
+    pub fn start(
+        path: &Path,
+        info: &Info,
+        window: u32,
+        size: (u32, u32),
+        volume: u32,
+        from: u64,
+    ) -> Result<Self, String> {
         let api = api()?;
         let hardware = exists(api, c"v4l2h264dec") && exists(api, c"v4l2convert");
-        let sound = std::fs::File::open(path).map_or(true, has_sound);
-        let text = CString::new(description(hardware, sound)).map_err(|_| "pipeline")?;
+        let text = CString::new(description(hardware, info, size)).map_err(|_| "pipeline")?;
         let file = CString::new(path.as_os_str().as_bytes()).map_err(|_| "bad file name")?;
         // SAFETY: valid strings; every object that comes back is checked and released in drop.
         unsafe {
@@ -272,6 +259,12 @@ impl Video {
                 paused: false,
             };
             video.set_volume(volume);
+            if from > 0 {
+                // A jump only works once the file is open: wait for that, at most 8 seconds.
+                (api.gst_element_set_state)(pipeline, STATE_PAUSED);
+                (api.gst_element_get_state)(pipeline, null_mut(), null_mut(), 8_000_000_000);
+                video.seek(from);
+            }
             if (api.gst_element_set_state)(pipeline, STATE_PLAYING) == 0 {
                 return Err(match video.state() {
                     State::Failed(e) => e,
@@ -370,30 +363,5 @@ impl Drop for Video {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn atom(kind: &[u8], body: &[u8]) -> Vec<u8> {
-        let mut v = (body.len() as u32 + 8).to_be_bytes().to_vec();
-        v.extend_from_slice(kind);
-        v.extend_from_slice(body);
-        v
-    }
-
-    #[test]
-    fn sound_track_is_found() {
-        let file = |kind: &[u8]| {
-            let mut hdlr = vec![0; 8];
-            hdlr.extend_from_slice(kind);
-            let mut f = atom(b"mdat", &[1; 100]);
-            f.extend(atom(b"moov", &atom(b"hdlr", &hdlr)));
-            std::io::Cursor::new(f)
-        };
-        assert!(has_sound(file(b"soun")));
-        assert!(!has_sound(file(b"vide")));
     }
 }
