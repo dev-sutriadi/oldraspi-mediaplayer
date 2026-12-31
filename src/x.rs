@@ -172,6 +172,44 @@ impl X {
         Ok(win)
     }
 
+    pub fn screen_size(&self) -> Res<(u16, u16)> {
+        let g = self.conn.get_geometry(self.root)?.reply()?;
+        Ok((g.width, g.height))
+    }
+
+    /// A black window inside `parent` for the picture. Mouse and keys go to the parent.
+    pub fn picture(&self, parent: Window, size: (u32, u32)) -> Res<Window> {
+        let win = self.conn.generate_id()?;
+        self.conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            win,
+            parent,
+            0,
+            0,
+            size.0 as u16,
+            size.1 as u16,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            x11rb::COPY_FROM_PARENT,
+            &CreateWindowAux::new()
+                .background_pixel(self.pixel(0))
+                .event_mask(EventMask::EXPOSURE),
+        )?;
+        self.conn.map_window(win)?;
+        Ok(win)
+    }
+
+    /// Put the picture window in the middle of a window of `room`.
+    pub fn centre(&self, win: Window, size: (u32, u32), room: (u32, u32)) -> Res<()> {
+        let aux = ConfigureWindowAux::new()
+            .x((room.0 as i32 - size.0 as i32) / 2)
+            .y((room.1 as i32 - size.1 as i32) / 2)
+            .width(size.0)
+            .height(size.1);
+        self.conn.configure_window(win, &aux)?;
+        Ok(())
+    }
+
     /// Ask the window manager to fill the screen with `win`, or to stop doing so.
     /// The pointer is hidden while it does.
     pub fn fullscreen(&self, win: Window, on: bool) -> Res<()> {

@@ -7,6 +7,7 @@ mod enable;
 mod gst;
 mod ipc;
 mod list;
+mod mp4;
 mod ruztpi;
 mod tags;
 mod tr;
@@ -64,9 +65,11 @@ const BAR_Y: i32 = 330;
 const ROW_H: i32 = 17;
 const ROWS: usize = ((LIST.h - 4) / ROW_H) as usize;
 const SCROLL_W: i32 = 14;
-/// The window a video plays in: the size of a 360p video.
-const VIDEO_W: i32 = 640;
-const VIDEO_H: i32 = 360;
+/// The room for a video that is not full screen: a 360p video fits it exactly.
+const VIDEO_W: u32 = 640;
+const VIDEO_H: u32 = 360;
+/// A portrait video may be this tall, if the screen allows.
+const VIDEO_TALL: u32 = 640;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Button {
@@ -108,8 +111,13 @@ fn buttons() -> [(Button, Rect, &'static str); 11] {
 /// A playing video and its window.
 struct Movie {
     // Dropped first: GStreamer draws into the window.
-    player: gst::Video,
+    player: Option<gst::Video>,
     win: Window,
+    /// The window inside `win` with the shape of the video.
+    picture: Window,
+    size: (u32, u32),
+    path: PathBuf,
+    info: mp4::Info,
 }
 
 /// The shared Open dialog, in its own window.
@@ -459,15 +467,45 @@ impl App {
             self.status = tr("Video belum diaktifkan", "Video is not turned on").into();
             return self.ask_enable(Then::Play(self.current));
         }
+        let Some(info) = std::fs::File::open(path).ok().and_then(mp4::read) else {
+            self.status = tr("berkas video rusak", "damaged video file").into();
+            return self.skip_broken();
+        };
+        if !info.h264 {
+            self.status = tr(
+                "hanya video H.264 yang didukung",
+                "only H.264 video is supported",
+            )
+            .into();
+            return self.skip_broken();
+        }
+        let (w, h) = info.upright();
+        let tall = if h > w {
+            let screen = u32::from(self.x.screen_size()?.1);
+            // Leave room for the title bar and the taskbar.
+            screen.saturating_sub(90).clamp(VIDEO_H, VIDEO_TALL)
+        } else {
+            VIDEO_H
+        };
+        let size = mp4::fit((w, h), (VIDEO_W, tall));
         let win = self
             .x
-            .dialog(VIDEO_W, VIDEO_H, &title, &ruztpi::net_wm_icon())?;
+            .dialog(size.0 as i32, size.1 as i32, &title, &ruztpi::net_wm_icon())?;
         self.x.black(win)?;
+        let picture = self.x.picture(win, size)?;
         // GStreamer uses its own connection, which must find the window.
         self.x.sync()?;
-        match gst::Video::start(path, win, self.volume.load(Relaxed)) {
+        let volume = self.volume.load(Relaxed);
+        match gst::Video::start(path, &info, picture, size, volume, 0) {
             Ok(player) => {
-                self.movie = Some(Movie { player, win });
+                self.movie = Some(Movie {
+                    player: Some(player),
+                    win,
+                    picture,
+                    size,
+                    path: path.to_path_buf(),
+                    info,
+                });
                 if self.fullscreen {
                     self.x.fullscreen(win, true)?;
                 }
@@ -481,9 +519,44 @@ impl App {
         Ok(())
     }
 
+    /// The video window is now `room`: give the picture the best size in it. The pipeline
+    /// is built again for that size, so that the video chip scales to it exactly.
+    fn resize_video(&mut self, room: (u32, u32)) -> Res<()> {
+        let volume = self.volume.load(Relaxed);
+        let Some(m) = &mut self.movie else {
+            return Ok(());
+        };
+        let size = mp4::fit(m.info.upright(), room);
+        self.x.centre(m.picture, size, room)?;
+        if size == m.size {
+            return Ok(());
+        }
+        let Some(old) = m.player.take() else {
+            return Ok(());
+        };
+        let (at, paused) = (old.times().0, old.paused());
+        // Only one pipeline can use the video chip.
+        drop(old);
+        m.size = size;
+        self.x.sync()?;
+        match gst::Video::start(&m.path, &m.info, m.picture, size, volume, at) {
+            Ok(mut player) => {
+                if paused {
+                    player.set_paused(true);
+                }
+                m.player = Some(player);
+            }
+            Err(e) => {
+                self.stop()?;
+                self.status = e;
+            }
+        }
+        Ok(())
+    }
+
     fn stop(&mut self) -> Res<()> {
         self.track = None;
-        if let Some(Movie { player, win }) = self.movie.take() {
+        if let Some(Movie { player, win, .. }) = self.movie.take() {
             drop(player);
             self.x.conn.destroy_window(win)?;
         }
@@ -497,7 +570,7 @@ impl App {
     fn paused(&self) -> bool {
         match (&self.track, &self.movie) {
             (Some(t), _) => t.paused(),
-            (_, Some(m)) => m.player.paused(),
+            (_, Some(m)) => m.player.as_ref().is_some_and(gst::Video::paused),
             _ => false,
         }
     }
@@ -507,7 +580,7 @@ impl App {
         match (&self.track, &self.movie) {
             (Some(t), _) => (t.pos(), t.frames, t.rate as u64),
             (_, Some(m)) => {
-                let (pos, len) = m.player.times();
+                let (pos, len) = m.player.as_ref().map_or((0, 0), gst::Video::times);
                 (pos, len, 1000)
             }
             _ => (0, 0, 1),
@@ -518,15 +591,15 @@ impl App {
         if let Some(t) = &self.track {
             t.seek(to);
         }
-        if let Some(m) = &self.movie {
-            m.player.seek(to);
+        if let Some(p) = self.movie.as_ref().and_then(|m| m.player.as_ref()) {
+            p.seek(to);
         }
     }
 
     fn set_volume(&self, v: u32) {
         self.volume.store(v, Relaxed);
-        if let Some(m) = &self.movie {
-            m.player.set_volume(v);
+        if let Some(p) = self.movie.as_ref().and_then(|m| m.player.as_ref()) {
+            p.set_volume(v);
         }
     }
 
@@ -581,8 +654,8 @@ impl App {
     fn toggle(&mut self) -> Res<()> {
         if let Some(t) = &self.track {
             t.set_paused(!t.paused());
-        } else if let Some(m) = &mut self.movie {
-            m.player.set_paused(!m.player.paused());
+        } else if let Some(p) = self.movie.as_mut().and_then(|m| m.player.as_mut()) {
+            p.set_paused(!p.paused());
         } else {
             self.failures = 0;
             self.play(self.sel)?;
@@ -855,8 +928,8 @@ impl App {
             if let Some(e) = &mut self.enable {
                 e.shown.clear();
             }
-            if let Some(m) = &self.movie {
-                m.player.expose();
+            if let Some(p) = self.movie.as_ref().and_then(|m| m.player.as_ref()) {
+                p.expose();
             }
             return Ok(());
         }
@@ -897,11 +970,7 @@ impl App {
                 self.press(Button::Stop)?
             }
             // The picture follows the size of its window.
-            Event::ConfigureNotify(_) => {
-                if let Some(m) = &self.movie {
-                    m.player.expose();
-                }
-            }
+            Event::ConfigureNotify(e) => self.resize_video((e.width.into(), e.height.into()))?,
             Event::KeyPress(e) => match self.symbol(&e) {
                 // Escape leaves the full screen first, then closes the video.
                 0xff1b if self.fullscreen => self.toggle_fullscreen()?,
@@ -1115,10 +1184,10 @@ impl App {
         if let Some(outcome) = self.enable.as_mut().map(Enable::poll) {
             self.enabled(outcome)?;
         }
-        if let Some(m) = &self.movie {
-            match m.player.state() {
+        if let Some(p) = self.movie.as_ref().and_then(|m| m.player.as_ref()) {
+            match p.state() {
                 gst::State::Running => {
-                    if m.player.times().0 > 1000 {
+                    if p.times().0 > 1000 {
                         self.failures = 0;
                     }
                 }

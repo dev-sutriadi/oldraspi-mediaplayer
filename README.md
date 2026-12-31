@@ -8,7 +8,7 @@ Pemutar musik MP3 dan Ogg Vorbis serta video MP4 yang ringan untuk Raspberry Pi 
 - **Tambah...** menambah satu atau banyak lagu (Ctrl+klik, Shift+klik, Ctrl+A); **Folder...** menambah seluruh isi folder. Keduanya memakai dialog bersama Ruztpi.
 - Daftar putar hanya berisi lagu yang Anda tambahkan.
 - Judul dan artis dari tag ID3 atau Vorbis.
-- Video MP4 (H.264) tampil di jendela 640x360. Di Raspberry Pi videonya diurai oleh chip video. Klik videonya untuk jeda, roda tetikus untuk volume, tutup jendelanya untuk berhenti.
+- Video MP4 (H.264) tampil di jendela sesuai bentuk videonya (paling besar 640x360, video potret lebih tinggi) dan diputar tegak menurut catatan rotasi dari ponsel. Di Raspberry Pi videonya diurai oleh chip video. Klik videonya untuk jeda, roda tetikus untuk volume, tutup jendelanya untuk berhenti.
 - **YouTube** mencari video dengan kata kunci dan menampilkan 8 hasil, atau menerima tautan. Video yang dipilih diunduh 360p ke `~/Video` (atau `~/Media`), memasukkannya ke daftar putar, lalu memutarnya. Di Pi 1, video tutorial pendek butuh sekitar 2,5 menit.
 - Satu jendela saja: `rplay lagu.mp3` saat pemutar sudah terbuka menambahkan lagu ke jendela itu.
 
